@@ -1,4 +1,6 @@
 /// 目标管理：列表（LED 行）+ 增删改 + 单目标测试 + 清空。
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../theme/tokens.dart';
@@ -25,7 +27,7 @@ class _TargetsPageState extends State<TargetsPage> {
     setState(() {
       if (r.ok) {
         _targets = (r.body['targets'] as List?) ?? [];
-        _types = (r.body['types'] as Map?) ?? {};
+        _types = ((r.body['types'] as Map?) ?? {}).cast<String, dynamic>();
         _error = null;
       } else { _error = r.error; }
     });
@@ -81,7 +83,7 @@ class _TargetsPageState extends State<TargetsPage> {
           const SizedBox(height: 16),
           FilledButton(onPressed: () async {
             Map<String, dynamic> cfg = {};
-            try { cfg = Map<String, dynamic>.from(const JsonDecoder().convert(cfgCtrl.text)); } catch (_) {}
+            try { cfg = Map<String, dynamic>.from(JsonDecoder().convert(cfgCtrl.text)); } catch (_) {}
             final entry = {
               'id': idCtrl.text.trim(), 'type': typeCtrl.text.trim(),
               'config': cfg, 'enabled': true,
@@ -109,7 +111,7 @@ class _TargetsPageState extends State<TargetsPage> {
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
               FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清空'))]));
           if (sure == true) { await widget.api.clearTargets(); _refresh(); }
-        }, icon: const Icon(Icons.delete_sweep_out)),
+        }, icon: const Icon(Icons.delete_sweep_outlined)),
         IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
       ]),
       floatingActionButton: FloatingActionButton.extended(
@@ -119,7 +121,7 @@ class _TargetsPageState extends State<TargetsPage> {
         ? Padding(padding: const EdgeInsets.all(16), child: Text(_error!, style: TextStyle(color: t.fail)))
         : ListView(padding: const EdgeInsets.all(16), children: [
           ..._targets.map((e) {
-            final m = e as Map;
+            final m = Map<String, dynamic>.from(e as Map);
             return Container(
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),

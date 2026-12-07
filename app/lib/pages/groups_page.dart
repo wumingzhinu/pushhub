@@ -69,7 +69,7 @@ class _GroupsPageState extends State<GroupsPage> {
           ? Padding(padding: const EdgeInsets.all(16),
               child: Text('$_error\n（群组功能要求服务端启用账号体系）',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: t.muted)))
-          : ListView(padding: const EdgeInsets.all(16), children: _groups.map((g) {
+          : ListView(padding: const EdgeInsets.all(16), children: _groups.map<Widget>((g) {
               final m = g as Map;
               return Container(
                 margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(14),

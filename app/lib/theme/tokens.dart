@@ -93,7 +93,7 @@ class StatusLed extends StatelessWidget {
 }
 
 ThemeData pushhubTheme(Brightness b) {
-  const t = b == Brightness.dark ? AppTokens.dark : AppTokens.light;
+  final t = b == Brightness.dark ? AppTokens.dark : AppTokens.light;
   return ThemeData(
     useMaterial3: true,
     brightness: b,
@@ -115,7 +115,7 @@ ThemeData pushhubTheme(Brightness b) {
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: t.line)),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
     ),
-    cardTheme: CardTheme(color: t.surface, elevation: 0,
+    cardTheme: CardThemeData(color: t.surface, elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: t.line))),
   );
 }

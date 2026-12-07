@@ -43,7 +43,8 @@ class RelayFfi {
 
   static Pointer<Utf8> _callStr(Pointer<NativeFunction<_StrFnCC>> f, String arg) {
     final p = arg.toNativeUtf8();
-    final out = f(p);
+    final fn = f.asFunction<_StrFnCCDart>();
+    final out = fn(p);
     malloc.free(p);
     return out;
   }
@@ -58,14 +59,14 @@ class RelayFfi {
         final out = _callStr(f, jsonText);
         final s = out.toDartString();
         final free = _lib!.lookup<NativeFunction<_FreeFn>>('relay_free_string');
-        free.cast<_FreeDart>()(out.cast<Void>());
+        free.asFunction<_FreeDart>()(out.cast<Void>());
         return jsonDecode(s) as Map<String, dynamic>;
       } catch (_) {/* 降级 */}
     }
-    return _dartConfigImport(jsonText);
+    return dartConfigImport(jsonText);
   }
 
-  static Map<String, dynamic> _dartConfigImport(String jsonText) {
+  static Map<String, dynamic> dartConfigImport(String jsonText) {
     try {
       final v = jsonDecode(jsonText);
       final List arr = v is List ? v : (v is Map ? (v['targets'] as List? ?? []) : []);

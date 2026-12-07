@@ -30,7 +30,8 @@ class ApiClient {
 
   static Future<ApiResult> _post(String base, String path, Map<String, dynamic> body) async {
     try {
-      final r = await _h0().post(Uri.parse('${base.replaceAll(RegExp(r'/+$'), ''))}$path',
+      final clean = base.replaceAll(RegExp(r'/+$'), '');
+      final r = await _h0().post(Uri.parse('$clean$path'),
           headers: {'Content-Type': 'application/json'}, body: jsonEncode(body))
           .timeout(const Duration(seconds: 15));
       return ApiResult(r.statusCode, _json(r.body));

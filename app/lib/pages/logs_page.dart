@@ -39,7 +39,7 @@ class _LogsPageState extends State<LogsPage> {
     return Scaffold(
       appBar: AppBar(title: Text('投递日志', style: Theme.of(context).textTheme.titleMedium),
         backgroundColor: t.bg, surfaceTintColor: Colors.transparent, actions: [
-        IconButton(onPressed: () async { await widget.api.clearLogs(); _refresh(); }, icon: const Icon(Icons.delete_sweep_out)),
+        IconButton(onPressed: () async { await widget.api.clearLogs(); _refresh(); }, icon: const Icon(Icons.delete_sweep_outlined)),
         IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
       ]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
