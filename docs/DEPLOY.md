@@ -47,3 +47,10 @@ docker compose up -d --build
 - 推送扇出：`fanOutAccount` 在渠道投递后向该用户全部浏览器订阅投递，结果与渠道一致记入推送日志（`targetType: webpush`），日志页实时可见；订阅上限 10 个/用户，失效订阅可在控制台「取消订阅」。
 - iOS：Safari 需先把站点「添加到主屏幕」才能订阅 Web Push（16.4+）；桌面 Chrome/Firefox/Edge 直接可用。
 - 测试通道说明：Worker 对同 zone 域名 / 自身 workers.dev 的 fetch 不会触发 Worker 路由（递归防护，表现为 522/1042），无法用自身做回环测试；曾用临时 service binding + `pushhub-sink` 辅助 Worker 做端到端验证（解密+VAPID 验签均通过），该测试通道与辅助资源已在验证后删除，正式部署不含。
+
+## 兼容密钥（ADMIN_TOKEN）后台管理（2026-12-08 v2.1.1）
+
+- 控制台「账号」卡片新增「兼容密钥（ADMIN_TOKEN）」管理（仅管理员可见）：当前值默认脱敏可点击显示/复制；「重新生成」需两次确认。
+- 重新生成流程：先经 CF API（PUT /accounts/{aid}/workers/scripts/{script}/secrets）同步环境变量 ADMIN_TOKEN，成功后才更新 KV（admin.compatKey + uck 索引，旧索引删除）并写兼容面日志；环境变量同步失败时整体中止不做任何更改。旧密钥立即失效（v1 兼容面鉴权先查 KV uck 索引，env 回退仅在 KV 未命中时生效）。
+- 部署凭据存 KV `cfdeploy`（{token, account, script}），Worker 据此调用 CF API；该 KV 键含部署令牌，请勿公开分享控制台地址与账号。
+- 线上实测（2026-12-08）：轮换后新密钥 /admin 与 /admin/api/state 200，旧密钥（header 与 query 两种方式）均 401，错误密钥 401。
