@@ -1,0 +1,28 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+app/.dart_tool/
+app/build/
+app/android/.gradle/
+app/windows/flutter/ephemeral/
+app/linux/flutter/ephemeral/
+
+# Rust
+rust/target/
+
+# Node / Workers
+node_modules/
+.wrangler/
+
+# Packaging output
+packaging/deb/usr/
+*.deb
+
+# CI / misc
+dist/
+*.log
+.DS_Store
+.idea/
+*.iml
