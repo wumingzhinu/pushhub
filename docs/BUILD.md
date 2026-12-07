@@ -52,12 +52,48 @@ cd app && flutter create --platforms=linux . && flutter build linux --release
 
 ## 鸿蒙（hap）
 
-Flutter 官方不支持 OpenHarmony/HarmonyOS 产物。现实路径（已调研，未实测）：
+Flutter 官方不支持 OpenHarmony/HarmonyOS 产物。**2026-12-07 实时调研结论**（来源标注为仓库文件核实 / 官方文档 / 搜索自述）：
 
-1. **flutter_ohos**（OpenHarmony-SIG 社区维护的 Flutter 分支，gitee.com/openharmony-sig/flutter_flutter）：支持 Flutter → hap 构建，需 DevEco Studio + OpenHarmony SDK；成熟度落后官方稳定版若干版本，属社区适配。
-2. **ArkTS 混编壳**：官方 Flutter 不参与，用 ArkTS 原生壳 + WebView 承载控制台页，或直接用 ArkTS 实现轻客户端（API 契约见 ARCHITECTURE.md §4，纯 HTTP + JSON，实现成本低）。
+- 适配仓库已迁至 gitcode：`https://gitcode.com/openharmony-sig/flutter_flutter`（原 gitee 仓归档）。适配基线为 **3.7 / 3.22 / 3.35.7**，官方 stable 3.50.2 无对应 ohos 分支 —— 构建 hap 必须用适配版 SDK（3.22.0-ohos 配 Dart 3.4.0，本仓库 pubspec `sdk >=3.4.0` 兼容）。
+- 工具链：无需 DevEco 图形版（其只有 Windows/macOS），华为官方 **Command Line Tools 提供 Linux x64 版**，内含 hvigor/ohpm/SDK 管理；但**下载中心需登录华为开发者账号**，无法匿名自动下载。
+- CI（GitHub Actions）：已内置 `ohos` job（尽力而为、默认跳过）。在仓库 Settings → Secrets and variables → Actions → **Variables** 新增 `OPENHARMONY_TOOLS_URL`（指向一个无需登录的 command-line-tools zip 直链）后，push 会自动尝试出 hap 并上传 artifact。未找到 SIG 官方公开的 Actions workflow 先例（搜索自述）。
+- 签名硬门槛（官方文档确认）：HarmonyOS NEXT 真机**只接受签名 hap**——调试证书需 AGC 账号申请并绑定设备 UDID；未签名 hap 仅模拟器可用。hvigor 用默认材料产出的"signed"包真机安装报 9568322 信任源校验失败（社区实测）。
 
-**建议**：hap 需求优先走路线 1 试用（-dev 版本），验证不满足再退路线 2。沙箱无 DevEco/鸿蒙 SDK，未实测任何路线，如实标注。
+### 手工构建 hap（flutter_ohos 路线）
+
+```bash
+# 1) 华为开发者账号下载 Linux 版 Command Line Tools（commandline-tools-linux-x64），解压
+export DEVECO_SDK_HOME=/path/command-line-tools/sdk
+export PATH=$PATH:/path/command-line-tools/bin:/path/command-line-tools/tool/node/bin
+# 2) flutter_ohos SDK（gitcode，3.22.0-ohos 分支）
+git clone -b 3.22.0-ohos https://gitcode.com/openharmony-sig/flutter_flutter.git /opt/flutter_flutter
+export PATH=/opt/flutter_flutter/bin:$PATH
+export PUB_HOSTED_URL=https://pub.flutter-io.cn
+export FLUTTER_STORAGE_BASE_URL=https://mirrors.tuna.tsinghua.edu.cn/flutter
+# 3) 生成 ohos 壳工程（ArkTS shell 由适配 SDK 模板生成，勿手写）并出包
+cd app
+flutter doctor        # 需 Java 17 + OHOS SDK 识别成功
+flutter create --platforms ohos --project-name pushhub_app .   # 生成 ohos/
+flutter build hap --release
+# 产物：build/default/outputs/default/*.hap（未签名，模拟器可装；真机需 AGC 调试证书）
+```
+
+**说明**：不随仓库分发手写的 ohos/ 壳工程源码——ArkTS 壳必须由 flutter_ohos 模板生成（含引擎 har 与 hvigor 配置），脱离适配工具链手写的壳无法运行 Flutter UI；上述命令即是完整的手工构建步骤，第 3 步在装有适配 SDK 的环境是自动的。CI 侧同类步骤见 `.github/workflows/build.yml` 的 `ohos` job。
+
+## 本地服务中心（独立运行模式）
+
+每个安装包都内嵌完整推送服务（relay-server，axum + SQLite），可脱离云中心独立运行：
+
+- Rust：`relay-ffi` 暴露 `relay_hub_start / relay_hub_stop / relay_hub_status / relay_hub_reset`（仅监听 127.0.0.1，v1 兼容契约与 CF Worker / 自建形态一致），`cargo test --workspace` 已含启停/推送/重置测试。
+- Flutter：设置页「我的 → 运行模式」切换云中心 / 本地中心；本地模式显示本机推送地址、运行 LED、端口、数据目录，支持清空日志 / 清空目标 / 重置本地数据。
+- Android：前台服务保活（`packaging/android-overlay/`，CI 生成脚手架后由 `apply.sh` 注入）；Windows/Linux 为进程内线程。
+- 降级：FFI 库缺失时自动退回纯 Dart 内存实现（`app/lib/core/local_hub_server.dart`，仅 ntfy / 通用 Webhook 投递、无持久化），UI 明示驱动类型。
+
+## 应用图标
+
+- 设计：候选 A「信标波纹」——深蓝灰底 `#0C111B` + 琥珀 LED `#F5A524` + 三道上行信号波（推送扇出意象），母版 `packaging/icons/pushhub-icon.svg` / `pushhub-icon-1024.png`。
+- 落位：Android adaptive（前景/单色层 + `@color/ic_launcher_background`，安全区内缩 61%）+ 各密度 mipmap；Windows `pushhub.ico`（16–256）；Linux hicolor 7 尺寸 + `.desktop`；iOS AppIcon 全尺寸占位。
+- CI：各平台 job 在 `flutter create` 之后执行 overlay（Android 走 `packaging/android-overlay/apply.sh`，其余直接拷贝）。
 
 ## Flutter 客户端（app/）
 

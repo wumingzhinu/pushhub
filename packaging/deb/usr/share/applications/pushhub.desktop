@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PushHub
+GenericName=多平台推送中心
+Comment=PushHub 多平台推送服务客户端（含本地中心模式）
+Exec=/usr/lib/pushhub/pushhub_app
+Icon=pushhub
+Terminal=false
+Categories=Network;Utility;

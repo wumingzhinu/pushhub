@@ -675,9 +675,12 @@ dependencies = [
 name = "relay-ffi"
 version = "2.0.0"
 dependencies = [
+ "axum",
  "relay-core",
+ "relay-server",
  "serde",
  "serde_json",
+ "tokio",
  "ureq",
 ]
 

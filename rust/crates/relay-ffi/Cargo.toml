@@ -11,6 +11,9 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 relay-core = { path = "../relay-core" }
+relay-server = { path = "../relay-server" }
+axum = { version = "0.8", default-features = false, features = ["json", "http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true

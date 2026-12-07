@@ -226,6 +226,202 @@ pub extern "C" fn relay_poll_dedup(prev_ids_json: *const c_char, logs_json: *con
     jstr(json!({ "ok": true, "fresh": fresh, "ids": logs.iter().filter_map(|l| l.get("id").and_then(|i| i.as_str())).collect::<Vec<_>>() }))
 }
 
+use std::sync::Arc;
+
+/// ---------------- 本地服务中心（独立运行模式） ----------------
+/// 在客户端进程内启动 relay-server（axum + SQLite），仅监听 127.0.0.1，
+/// 提供与 CF Worker / 自建形态相同的 API 契约（docs/ARCHITECTURE.md §4）。
+/// 进程内同一时刻最多一个本地中心；重启进程后 Dart 侧凭持久化的
+/// admin_password/admin_token 重新调用 start 即可复用同一本地账号。
+
+struct HubHandle {
+    port: u16,
+    address: String,
+    admin_password: String,
+    admin_token: String,
+    db_path: String,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+static HUB: std::sync::Mutex<Option<HubHandle>> = std::sync::Mutex::new(None);
+
+fn hub_lock() -> std::sync::MutexGuard<'static, Option<HubHandle>> {
+    HUB.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn hub_shutdown_locked(slot: &mut Option<HubHandle>) -> bool {
+    match slot.take() {
+        Some(h) => {
+            let _ = h.shutdown.send(true);
+            if let Some(t) = h.thread { let _ = t.join(); }
+            true
+        }
+        None => false,
+    }
+}
+
+/// 校验/创建本地 admin 账号。返回 (created, Result<(),String>)。
+fn hub_bootstrap(db: &relay_server::store::Db, password: &str, token: &str) -> Result<bool, String> {
+    if let Some(u) = db.user_by_name("admin") {
+        if relay_server::auth::verify_password(password, &u.salt, &u.pass_hash) {
+            if u.compat_key.as_deref() != Some(token) {
+                // token 由调用方提供（持久化复用），不一致视为凭据错误
+                if u.compat_key.is_some() { return Err("本地管理员已存在，admin_token 不匹配".into()); }
+            }
+            return Ok(false);
+        }
+        return Err("本地管理员已存在，admin_password 不匹配（可调用 relay_hub_reset 重置本地数据）".into());
+    }
+    if db.user_by_compat_key(token).is_some() {
+        return Err("admin_token 已被其他账号占用".into());
+    }
+    let salt = relay_server::auth::new_salt();
+    // push_key 与 compat_key 同为 token：本地单密钥形态，管理 API 与 /push 共用
+    let mut u = relay_server::auth::new_user_row(
+        "admin", &relay_server::auth::hash_password(password, &salt), &salt,
+        "admin", &relay_server::auth::new_id("u"), &token);
+    u.compat_key = Some(token.to_string());
+    db.user_insert(&u);
+    Ok(true)
+}
+
+/// 启动本地服务中心。cfg JSON：
+/// {"port":8787（0=自动选端口）, "db_dir":"/path/dir", "admin_password":"...", "admin_token":"..."}
+/// 返回 {"ok":true,"port","address","username","admin_password","admin_token","db","created_admin","driver"}。
+#[no_mangle]
+pub extern "C" fn relay_hub_start(cfg_json: *const c_char) -> *mut c_char {
+    let cfg: Value = serde_json::from_str(cstr(cfg_json)).unwrap_or(Value::Null);
+    let obj = cfg.as_object().cloned().unwrap_or_default();
+    let want_port: u16 = obj.get("port").and_then(|v| v.as_u64()).map(|v| v as u16).unwrap_or(8787);
+    let password = obj.get("admin_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let token = obj.get("admin_token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if password.is_empty() || token.is_empty() {
+        return jstr(err_json("缺少 admin_password 或 admin_token"));
+    }
+
+    let db_dir = {
+        let raw = obj.get("db_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if raw.is_empty() { std::env::temp_dir().join("pushhub-local") } else { std::path::PathBuf::from(raw) }
+    };
+    if let Err(e) = std::fs::create_dir_all(&db_dir) {
+        return jstr(err_json(&format!("无法创建本地数据目录 {}: {e}", db_dir.display())));
+    }
+    let db_path = db_dir.join("pushhub.db");
+    let db = match relay_server::store::Db::open(&db_path) {
+        Ok(d) => d,
+        Err(e) => return jstr(err_json(&format!("打开本地数据库失败: {e}"))),
+    };
+    let created = match hub_bootstrap(&db, &password, &token) {
+        Ok(c) => c,
+        Err(e) => return jstr(err_json(&e)),
+    };
+
+    let mut guard = hub_lock();
+    if guard.is_some() {
+        hub_shutdown_locked(&mut guard); // 已有实例：先停旧的（配置可能变化）
+    }
+
+    // 绑定 127.0.0.1；端口被占则顺延（最多 +50），want_port=0 由系统分配。
+    let mut port = want_port;
+    let listener = loop {
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => break l,
+            Err(_) if want_port != 0 && port < want_port.saturating_add(50) => port += 1,
+            Err(e) => return jstr(err_json(&format!("绑定本地端口失败: {e}"))),
+        }
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let _ = listener.set_nonblocking(true);
+
+    let app = Arc::new(relay_server::api::App { db: Mutex::new(db), allow_register: false });
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let thread = std::thread::Builder::new().name("pushhub-local-hub".into()).spawn(move || {
+        let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+            Ok(rt) => rt,
+            Err(_) => return,
+        };
+        rt.block_on(async move {
+            let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
+            let mut shutdown = rx;
+            axum::serve(listener, relay_server::api::router().with_state(app))
+                .with_graceful_shutdown(async move { let _ = shutdown.changed().await; })
+                .await.ok();
+        });
+    });
+    let thread = match thread {
+        Ok(t) => t,
+        Err(e) => return jstr(err_json(&format!("启动本地服务线程失败: {e}"))),
+    };
+    let address = format!("http://127.0.0.1:{port}");
+    *guard = Some(HubHandle {
+        port,
+        address: address.clone(),
+        admin_password: password.clone(),
+        admin_token: token.clone(),
+        db_path: db_path.to_string_lossy().to_string(),
+        shutdown: tx,
+        thread: Some(thread),
+    });
+    drop(guard);
+
+    jstr(serde_json::json!({
+        "ok": true,
+        "port": port,
+        "address": address,
+        "username": "admin",
+        "admin_password": password,
+        "admin_token": token,
+        "db": db_path.to_string_lossy(),
+        "created_admin": created,
+        "driver": "axum+sqlite (relay-server 内嵌)",
+    }))
+}
+
+/// 停止本地服务中心。返回 {"ok":true,"wasRunning":bool}。
+#[no_mangle]
+pub extern "C" fn relay_hub_stop() -> *mut c_char {
+    let mut guard = hub_lock();
+    let was = hub_shutdown_locked(&mut guard);
+    drop(guard);
+    jstr(json!({ "ok": true, "wasRunning": was }))
+}
+
+/// 本地服务中心状态。返回 {"ok":true,"running":bool,"port","address","version"}。
+#[no_mangle]
+pub extern "C" fn relay_hub_status() -> *mut c_char {
+    let guard = hub_lock();
+    let (running, port, address) = match guard.as_ref() {
+        Some(h) => (true, h.port, h.address.clone()),
+        None => (false, 0, String::new()),
+    };
+    drop(guard);
+    jstr(json!({
+        "ok": true, "running": running, "port": port, "address": address,
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+/// 重置本地中心：停止服务并删除本地数据库（数据不可恢复）。
+/// cfg JSON：{"db_dir":"..."}；缺省用系统临时目录 pushhub-local。
+#[no_mangle]
+pub extern "C" fn relay_hub_reset(cfg_json: *const c_char) -> *mut c_char {
+    let cfg: Value = serde_json::from_str(cstr(cfg_json)).unwrap_or(Value::Null);
+    let db_dir = {
+        let raw = cfg.get("db_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if raw.is_empty() { std::env::temp_dir().join("pushhub-local") } else { std::path::PathBuf::from(raw) }
+    };
+    let mut guard = hub_lock();
+    let was = hub_shutdown_locked(&mut guard);
+    drop(guard);
+    let mut removed = false;
+    for suffix in ["", "-wal", "-shm"] {
+        let p = std::path::PathBuf::from(format!("{}{}", db_dir.join("pushhub.db").display(), suffix));
+        if std::fs::remove_file(&p).is_ok() { removed = true; }
+    }
+    jstr(json!({ "ok": true, "wasRunning": was, "removed": removed }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,4 +460,100 @@ mod tests {
         relay_client_free(h);
         relay_client_free(h); // 双释放安全
     }
+    /// 单例 HUB 不允许并行测试互踩，串行执行
+    static HUB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn hub_start_push_stop() {
+        use std::ffi::CString;
+        let _serial = HUB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("pushhub-ffi-hub-{}", std::process::id()));
+        let cfg = serde_json::json!({
+            "port": 0,
+            "db_dir": dir.to_string_lossy(),
+            "admin_password": "pw-test-123",
+            "admin_token": "tok-test-123",
+        }).to_string();
+        let cs = CString::new(cfg).unwrap();
+        let p = relay_hub_start(cs.as_ptr());
+        let s = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+        relay_free_string(p);
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["ok"], true, "hub start failed: {s}");
+        let port = v["port"].as_u64().unwrap();
+        assert!(port > 0);
+
+        // /health 无需鉴权（轮询等服务就绪，避免启动竞态）
+        let mut health: Option<Value> = None;
+        for _ in 0..40 {
+            if let Ok(r) = ureq::get(&format!("http://127.0.0.1:{port}/health")).timeout(std::time::Duration::from_millis(500)).call() {
+                if let Ok(v) = r.into_json::<Value>() { health = Some(v); break; }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let health = health.expect("hub /health 未就绪");
+        assert_eq!(health["ok"], true);
+        assert_eq!(health["service"], "pushhub");
+
+        // v1 兼容契约：state / push / logs
+        let st = ureq::get(&format!("http://127.0.0.1:{port}/admin/api/state?key=tok-test-123"))
+            .call().unwrap().into_json::<Value>().unwrap();
+        assert_eq!(st["ok"], true);
+        assert!(st["targets"].is_array());
+
+        let push = ureq::post(&format!("http://127.0.0.1:{port}/push?token=tok-test-123"))
+            .send_json(serde_json::json!({"title":"t","content":"c"})).unwrap()
+            .into_json::<Value>().unwrap();
+        assert_eq!(push["ok"], true, "push failed: {push}");
+
+        // 未授权 key 应 401
+        let bad = ureq::get(&format!("http://127.0.0.1:{port}/admin/api/state?key=wrong")).call();
+        assert!(bad.is_err());
+
+        // 停止后再次以同一凭据启动（持久化复用）
+        let p = relay_hub_stop();
+        let s = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+        relay_free_string(p);
+        assert!(s.contains("\"wasRunning\":true"), "{s}");
+        let p = relay_hub_start(cs.as_ptr());
+        let s = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+        relay_free_string(p);
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["ok"], true, "restart failed: {s}");
+        assert_eq!(v["created_admin"], false);
+        let p = relay_hub_stop();
+        relay_free_string(p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hub_rejects_wrong_password() {
+        use std::ffi::CString;
+        let _serial = HUB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("pushhub-ffi-hub-wrong-{}", std::process::id()));
+        let cfg = serde_json::json!({
+            "port": 0, "db_dir": dir.to_string_lossy(),
+            "admin_password": "pw-a", "admin_token": "tok-a",
+        }).to_string();
+        let cs = CString::new(cfg).unwrap();
+        let p = relay_hub_start(cs.as_ptr());
+        let s = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+        relay_free_string(p);
+        assert!(s.contains("\"ok\":true"), "{s}");
+        let _ = relay_hub_stop();
+        // 凭据丢失/错误时给出明确错误
+        let cfg2 = serde_json::json!({
+            "port": 0, "db_dir": dir.to_string_lossy(),
+            "admin_password": "nope", "admin_token": "tok-a",
+        }).to_string();
+        let cs2 = CString::new(cfg2).unwrap();
+        let p = relay_hub_start(cs2.as_ptr());
+        let s = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+        relay_free_string(p);
+        assert!(s.contains("admin_password 不匹配"), "{s}");
+        let p = relay_hub_stop();
+        relay_free_string(p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+

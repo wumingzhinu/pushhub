@@ -9,6 +9,8 @@ typedef _FreeFn = Void Function(Pointer<Void>);
 typedef _FreeDart = void Function(Pointer<Void>);
 typedef _StrFn = Pointer<Void> Function();
 typedef _StrFnI64 = Pointer<Void> Function(Int64);
+typedef _StrFn0 = Pointer<Utf8> Function();
+typedef _StrFn0Dart = Pointer<Utf8> Function();
 typedef _StrFnCC = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _StrFnCCDart = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _StrFnI64CC = Pointer<Void> Function(Int64, Pointer<Utf8>);
@@ -89,4 +91,65 @@ class RelayFfi {
   static List<dynamic> pollDedup(Set<String> seenIds, List<dynamic> logs) {
     return logs.where((l) => l is Map && !seenIds.contains((l)['id']?.toString())).toList();
   }
+
+  // ---- 本地服务中心（独立运行模式）----
+  // relay_hub_start(cfg) / relay_hub_stop() / relay_hub_status() / relay_hub_reset(cfg)。
+  // 符号缺失（旧 .so 或纯 Dart 构建产物）时 hubAvailable=false，上层降级。
+  static bool _hubLookupDone = false;
+  static Pointer<NativeFunction<_StrFnCC>>? _hubStartFn;
+  static Pointer<NativeFunction<_StrFn0>>? _hubStopFn;
+  static Pointer<NativeFunction<_StrFn0>>? _hubStatusFn;
+  static Pointer<NativeFunction<_StrFnCC>>? _hubResetFn;
+
+  static void _lookupHub() {
+    if (_hubLookupDone || !available) return;
+    _hubLookupDone = true;
+    try { _hubStartFn = _lib!.lookup<NativeFunction<_StrFnCC>>('relay_hub_start'); } catch (_) {}
+    try { _hubStopFn = _lib!.lookup<NativeFunction<_StrFn0>>('relay_hub_stop'); } catch (_) {}
+    try { _hubStatusFn = _lib!.lookup<NativeFunction<_StrFn0>>('relay_hub_status'); } catch (_) {}
+    try { _hubResetFn = _lib!.lookup<NativeFunction<_StrFnCC>>('relay_hub_reset'); } catch (_) {}
+  }
+
+  static bool get hubAvailable {
+    _lookupHub();
+    return _hubStartFn != null && _hubStopFn != null;
+  }
+
+  static Map<String, dynamic> _call0(Pointer<NativeFunction<_StrFn0>>? f) {
+    if (f == null) return {'ok': false, 'error': 'FFI 本地服务入口不可用'};
+    try {
+      final out = f.asFunction<_StrFn0Dart>()();
+      final s = out.toDartString();
+      _lib!.lookup<NativeFunction<_FreeFn>>('relay_free_string').asFunction<_FreeDart>()(out.cast<Void>());
+      final v = jsonDecode(s);
+      return v is Map<String, dynamic> ? v : {'ok': false, 'error': s};
+    } catch (e) {
+      return {'ok': false, 'error': 'FFI 调用失败: $e'};
+    }
+  }
+
+  static Map<String, dynamic> _call1(Pointer<NativeFunction<_StrFnCC>>? f, String arg) {
+    if (f == null) return {'ok': false, 'error': 'FFI 本地服务入口不可用'};
+    try {
+      final out = _callStr(f, arg);
+      final s = out.toDartString();
+      _lib!.lookup<NativeFunction<_FreeFn>>('relay_free_string').asFunction<_FreeDart>()(out.cast<Void>());
+      final v = jsonDecode(s);
+      return v is Map<String, dynamic> ? v : {'ok': false, 'error': s};
+    } catch (e) {
+      return {'ok': false, 'error': 'FFI 调用失败: $e'};
+    }
+  }
+
+  /// 启动本地服务中心。cfg: {'port','db_dir','admin_password','admin_token'}
+  static Map<String, dynamic> hubStart(String cfgJson) => _call1(_hubStartFn, cfgJson);
+
+  /// 停止本地服务中心。
+  static Map<String, dynamic> hubStop() => _call0(_hubStopFn);
+
+  /// 本地服务中心状态。
+  static Map<String, dynamic> hubStatus() => _call0(_hubStatusFn);
+
+  /// 重置本地中心数据。cfg: {'db_dir'}
+  static Map<String, dynamic> hubReset(String cfgJson) => _call1(_hubResetFn, cfgJson);
 }

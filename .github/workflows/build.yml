@@ -48,6 +48,9 @@ jobs:
         working-directory: app
         run: flutter pub get
 
+      - name: Apply icon + native overlay
+        run: bash packaging/android-overlay/apply.sh
+
       - name: Build APK
         working-directory: app
         run: flutter build apk --release
@@ -84,6 +87,10 @@ jobs:
       - name: flutter pub get
         working-directory: app
         run: flutter pub get
+
+      - name: Apply icon overlay
+        shell: pwsh
+        run: Copy-Item packaging/icons/windows/pushhub.ico app/windows/runner/resources/app_icon.ico
 
       - name: Build Windows app
         working-directory: app
@@ -149,7 +156,7 @@ jobs:
         run: |
           mkdir -p packaging/deb/usr/lib/pushhub
           cp -r app/build/linux/x64/release/bundle/. packaging/deb/usr/lib/pushhub/
-          dpkg-deb --build --root-owner-group packaging/deb pushhub_2.0.0_amd64.deb
+          dpkg-deb --build --root-owner-group packaging/deb pushhub_2.1.0_amd64.deb
 
       - name: Upload Linux tar bundle
         uses: actions/upload-artifact@v4
@@ -162,7 +169,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pushhub-linux-deb
-          path: pushhub_2.0.0_amd64.deb
+          path: pushhub_2.1.0_amd64.deb
           if-no-files-found: error
 
   ios:
@@ -186,6 +193,9 @@ jobs:
         working-directory: app
         run: flutter pub get
 
+      - name: Apply icon overlay
+        run: cp packaging/icons/ios/*.png app/ios/Runner/Assets.xcassets/AppIcon.appiconset/
+
       - name: Build iOS (no codesign)
         working-directory: app
         run: flutter build ios --release --no-codesign
@@ -200,6 +210,76 @@ jobs:
         with:
           name: pushhub-ios-unsigned
           path: pushhub-ios-unsigned.zip
+          if-no-files-found: error
+
+  # 鸿蒙 hap（尽力而为，默认跳过）：
+  # 前提：华为 Command Line Tools 下载中心需登录账号，无法匿名自动下载；
+  # 将一个无需登录的下载直链配置到仓库 Variables 的 OPENHARMONY_TOOLS_URL 后本 job 才会启用。
+  # 未签名 hap 不能直装 HarmonyOS NEXT 真机（需 AGC 调试证书+UDID），产物仅用于模拟器/侧载验证。
+  # 手工构建步骤见 docs/BUILD.md「鸿蒙 hap 构建」。
+  ohos:
+    name: HarmonyOS hap (best effort)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    if: ${{ vars.OPENHARMONY_TOOLS_URL != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install OpenHarmony command-line-tools
+        run: |
+          mkdir -p /opt/ohos
+          curl -fL "$OPENHARMONY_TOOLS_URL" -o /opt/ohos/tools.zip
+          unzip -q /opt/ohos/tools.zip -d /opt/ohos
+          TOOLS_DIR=$(find /opt/ohos -maxdepth 2 -type d -name "command-line-tools*" | head -1)
+          echo "DEVECO_SDK_HOME=$TOOLS_DIR/sdk" >> "$GITHUB_ENV"
+          echo "$TOOLS_DIR/bin" >> "$GITHUB_PATH"
+          echo "$TOOLS_DIR/tool/node/bin" >> "$GITHUB_PATH"
+          echo "$TOOLS_DIR/tool" >> "$GITHUB_PATH"
+        env:
+          OPENHARMONY_TOOLS_URL: ${{ vars.OPENHARMONY_TOOLS_URL }}
+
+      - name: Set up flutter_ohos (3.22.0-ohos)
+        run: |
+          git clone --depth 1 -b 3.22.0-ohos https://gitcode.com/openharmony-sig/flutter_flutter.git /opt/flutter_flutter
+          git config --global --add safe.directory /opt/flutter_flutter
+          git config --global --add safe.directory /opt/flutter_flutter/bin/cache
+          echo "/opt/flutter_flutter/bin" >> "$GITHUB_PATH"
+          echo "PUB_HOSTED_URL=https://pub.flutter-io.cn" >> "$GITHUB_ENV"
+          echo "FLUTTER_STORAGE_BASE_URL=https://mirrors.tuna.tsinghua.edu.cn/flutter" >> "$GITHUB_ENV"
+
+      - name: flutter doctor / precache ohos
+        working-directory: app
+        run: |
+          flutter doctor || true
+          flutter precache --ohos || true
+
+      - name: Generate ohos scaffold
+        working-directory: app
+        run: flutter create --platforms ohos --project-name pushhub_app .
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build hap
+        working-directory: app
+        run: flutter build hap --release
+
+      - name: Collect hap
+        run: |
+          mkdir -p hap-out
+          find app -name "*.hap" -not -path "*/node_modules/*" -exec cp {} hap-out/ \;
+          ls -la hap-out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pushhub-ohos-hap
+          path: hap-out/*.hap
           if-no-files-found: error
 
   release:
@@ -220,5 +300,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view build-latest >/dev/null 2>&1 || \
-            gh release create build-latest --title "PushHub 最新构建产物" --notes "自动构建产物（每次成功构建后覆盖更新）：Android APK / Windows exe / Linux deb+tar / iOS 未签名包（若本次成功）。安装与服务端部署见 docs/BUILD.md、docs/DEPLOY.md。"
+            gh release create build-latest --title "PushHub 最新构建产物" --notes "自动构建产物（每次成功构建后覆盖更新）：Android APK / Windows exe / Linux deb+tar / iOS 未签名包（若本次成功）/ 鸿蒙 hap（仅当配置了 OPENHARMONY_TOOLS_URL 且构建成功）。新增：全平台新图标（信标波纹）、本地服务中心模式（客户端内嵌推送服务）。安装与服务端部署见 docs/BUILD.md、docs/DEPLOY.md。"
           gh release upload build-latest dist/* --clobber

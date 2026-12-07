@@ -1,7 +1,10 @@
 /// 应用外壳：≤600dp 底部导航（状态/目标/空间/日志/我的），宽屏 NavigationRail。
+/// 运行模式：云中心（远程 API）与本地中心（客户端内嵌 relay-server）。
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/accounts.dart';
+import '../core/local_hub.dart';
+import '../core/local_hub_state.dart';
 import '../theme/tokens.dart';
 import 'login_page.dart';
 import 'dashboard_page.dart';
@@ -19,6 +22,10 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   Account? _account;
   ApiClient? _api;
+  String _mode = 'cloud';
+  LocalHubState? _hub;
+  String? _hubError;
+  bool _hubBusy = false;
   int _index = 0;
   bool _loading = true;
 
@@ -30,17 +37,77 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _restore() async {
     final store = AccountStore();
-    final id = await store.currentId();
-    Account? a;
-    if (id != null) {
-      final all = await store.list();
-      a = all.where((x) => x.id == id).firstOrNull;
+    final savedMode = await store.mode();
+    if (savedMode == 'local') {
+      await _enterLocal(silent: true);
     }
-    setState(() {
-      _account = a;
-      _api = a == null ? null : ApiClient(base: a.base, key: a.key);
-      _loading = false;
-    });
+    if (_account == null || _mode != 'local') {
+      final id = await store.currentId();
+      Account? a;
+      if (id != null) {
+        final all = await store.list();
+        a = all.where((x) => x.id == id).firstOrNull;
+      }
+      if (!mounted) return;
+      setState(() {
+        if (_mode != 'local') {
+          _account = a;
+          _api = a == null ? null : ApiClient(base: a.base, key: a.key);
+          _mode = 'cloud';
+        }
+        _loading = false;
+      });
+    }
+  }
+
+  /// 进入本地中心：启动内嵌服务并以本机地址构建 API 客户端。
+  Future<void> _enterLocal({bool silent = false}) async {
+    setState(() { _hubBusy = true; if (!silent) _hubError = null; });
+    try {
+      await LocalHub.notifyNativeForeground(true);
+      final hub = await LocalHub.ensureStarted();
+      if (!mounted) return;
+      setState(() {
+        _mode = 'local';
+        _hub = hub;
+        _hubError = null;
+        _account = Account(id: 'local-hub', label: '本机中心', base: hub.address, key: hub.adminToken, username: 'admin');
+        _api = ApiClient(base: hub.address, key: hub.adminToken);
+        _index = 0;
+      });
+      await AccountStore().setMode('local');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { _hubError = '本地中心启动失败：$e'; });
+      await AccountStore().setMode('cloud');
+    } finally {
+      if (mounted) setState(() => _hubBusy = false);
+    }
+  }
+
+  /// 切回云中心：停掉本机服务，恢复云端账号。
+  Future<void> _exitLocal() async {
+    setState(() { _hubBusy = true; });
+    try {
+      await AccountStore().setMode('cloud');
+      await LocalHub.notifyNativeForeground(false);
+      await LocalHub.stop();
+    } finally {
+      final id = await AccountStore().currentId();
+      Account? a;
+      if (id != null) {
+        final all = await AccountStore().list();
+        a = all.where((x) => x.id == id).firstOrNull;
+      }
+      if (!mounted) return;
+      setState(() {
+        _mode = 'cloud';
+        _hub = null;
+        _account = a;
+        _api = a == null ? null : ApiClient(base: a.base, key: a.key);
+        _hubBusy = false;
+      });
+    }
   }
 
   Future<void> _switchAccount() async {
@@ -50,7 +117,9 @@ class _HomeShellState extends State<HomeShell> {
     );
     if (picked != null) {
       await AccountStore().setCurrent(picked.id);
+      await AccountStore().setMode('cloud');
       setState(() {
+        _mode = 'cloud';
         _account = picked;
         _api = ApiClient(base: picked.base, key: picked.key);
         _index = 0;
@@ -64,28 +133,110 @@ class _HomeShellState extends State<HomeShell> {
     );
     if (a != null) {
       await AccountStore().setCurrent(a.id);
-      setState(() { _account = a; _api = ApiClient(base: a.base, key: a.key); });
+      await AccountStore().setMode('cloud');
+      setState(() { _mode = 'cloud'; _account = a; _api = ApiClient(base: a.base, key: a.key); });
+    }
+  }
+
+  Future<void> _onModeChanged(bool toLocal) async {
+    if (toLocal) {
+      await _enterLocal();
+    } else {
+      await _exitLocal();
+    }
+  }
+
+  Future<void> _hubStart() async {
+    setState(() { _hubBusy = true; _hubError = null; });
+    try {
+      await LocalHub.notifyNativeForeground(true);
+      final hub = await LocalHub.ensureStarted(forceRestart: true);
+      if (!mounted) return;
+      setState(() {
+        _hub = hub;
+        _account = Account(id: 'local-hub', label: '本机中心', base: hub.address, key: hub.adminToken, username: 'admin');
+        _api = ApiClient(base: hub.address, key: hub.adminToken);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { _hubError = '本地中心启动失败：$e'; });
+    } finally {
+      if (mounted) setState(() => _hubBusy = false);
+    }
+  }
+
+  Future<void> _hubStop() async {
+    setState(() { _hubBusy = true; });
+    try {
+      await LocalHub.notifyNativeForeground(false);
+      await LocalHub.stop();
+      if (!mounted) return;
+      setState(() { _hub = null; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { _hubError = '停止失败：$e'; });
+    } finally {
+      if (mounted) setState(() => _hubBusy = false);
+    }
+  }
+
+  Future<void> _hubOp(Future<void> Function() op, {bool restartAfter = false}) async {
+    setState(() { _hubBusy = true; _hubError = null; });
+    try {
+      await op();
+      if (restartAfter) await _hubStart();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { _hubError = '操作失败：$e'; });
+    } finally {
+      if (mounted) setState(() => _hubBusy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (_mode == 'local' && _api != null && _account != null) {
+      return _shell(context, isLocal: true);
+    }
     if (_api == null || _account == null) {
       return Scaffold(body: LoginPage(onDone: (a) async {
         await AccountStore().setCurrent(a.id);
-        setState(() { _account = a; _api = ApiClient(base: a.base, key: a.key); });
+        await AccountStore().setMode('cloud');
+        setState(() { _mode = 'cloud'; _account = a; _api = ApiClient(base: a.base, key: a.key); });
       }));
     }
+    return _shell(context, isLocal: false);
+  }
+
+  Widget _shell(BuildContext context, {required bool isLocal}) {
     final pages = [
       DashboardPage(api: _api!, account: _account!),
       TargetsPage(api: _api!),
       GroupsPage(api: _api!, base: _account!.base),
       LogsPage(api: _api!),
-      MePage(api: _api!, account: _account!, onSwitch: _switchAccount, onLogout: () async {
-        await AccountStore().setCurrent(null);
-        setState(() { _account = null; _api = null; });
-      }),
+      MePage(
+        api: _api!, account: _account!,
+        mode: _mode, hub: _hub, hubError: _hubError, hubBusy: _hubBusy,
+        onModeChanged: _onModeChanged,
+        onSwitch: _switchAccount,
+        onLogout: () async {
+          if (_mode == 'local') { await _exitLocal(); return; }
+          await AccountStore().setCurrent(null);
+          setState(() { _account = null; _api = null; });
+        },
+        onHubStart: _hubStart,
+        onHubStop: _hubStop,
+        onHubClearLogs: () => _hubOp(() async {
+          await _api!.clearLogs();
+        }),
+        onHubClearTargets: () => _hubOp(() async {
+          await _api!.clearTargets();
+        }),
+        onHubResetData: () => _hubOp(() async {
+          await LocalHub.resetData();
+        }, restartAfter: true),
+      ),
     ];
     return LayoutBuilder(builder: (context, c) {
       final wide = c.maxWidth >= 840;
@@ -136,7 +287,7 @@ class _AccountSheet extends StatelessWidget {
           ...all.map((a) => ListTile(
             leading: Icon(a.id == current?.id ? Icons.check_circle : Icons.radio_button_unchecked,
               color: a.id == current?.id ? t.ok : t.muted),
-            title: Text(a.label.isEmpty ? a.base : a.label),
+            title: Text(a.label.isEmpty ? a.base : a.base == a.label ? a.base : a.label),
             subtitle: Text(a.username.isEmpty ? a.base : '${a.username} · ${a.base}'),
             onTap: () => Navigator.pop(context, a),
           )),

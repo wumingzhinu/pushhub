@@ -20,6 +20,7 @@ class AccountStore {
   static const _kAccounts = 'pushhub.accounts';
   static const _kCurrent = 'pushhub.accounts.current';
   static const _kSeenIds = 'pushhub.logs.seenIds';   // 轮询去重（按账号）
+  static const _kMode = 'pushhub.mode';              // 运行模式
 
   Future<List<Account>> list() async {
     final sp = await SharedPreferences.getInstance();
@@ -46,6 +47,13 @@ class AccountStore {
     await saveAll(all.where((x) => x.id != id).toList());
     final cur = await currentId();
     if (cur == id) await setCurrent(null);
+  }
+
+  /// 运行模式：'cloud' 云中心 | 'local' 本地中心
+  Future<String> mode() async => (await SharedPreferences.getInstance()).getString(_kMode) ?? 'cloud';
+  Future<void> setMode(String m) async {
+    final sp = await SharedPreferences.getInstance();
+    m == 'local' ? await sp.setString(_kMode, m) : await sp.remove(_kMode);
   }
 
   Future<String?> currentId() async => (await SharedPreferences.getInstance()).getString(_kCurrent);
