@@ -7,6 +7,7 @@ import '../core/local_hub.dart';
 import '../core/local_hub_state.dart';
 import '../theme/tokens.dart';
 import 'login_page.dart';
+import 'welcome_page.dart';
 import 'dashboard_page.dart';
 import 'targets_page.dart';
 import 'groups_page.dart';
@@ -28,6 +29,8 @@ class _HomeShellState extends State<HomeShell> {
   bool _hubBusy = false;
   int _index = 0;
   bool _loading = true;
+  /// 首启引导完成（用户明确选过运行模式）；false 时先显示模式选择页
+  bool _onboarded = true;
 
   @override
   void initState() {
@@ -37,6 +40,11 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _restore() async {
     final store = AccountStore();
+    if (!await store.onboarded()) {
+      if (!mounted) return;
+      setState(() { _onboarded = false; _loading = false; });
+      return;
+    }
     final savedMode = await store.mode();
     if (savedMode == 'local') {
       await _enterLocal(silent: true);
@@ -76,6 +84,8 @@ class _HomeShellState extends State<HomeShell> {
         _index = 0;
       });
       await AccountStore().setMode('local');
+      await AccountStore().setOnboarded();
+      _onboarded = true;
     } catch (e) {
       if (!mounted) return;
       setState(() { _hubError = '本地中心启动失败：$e'; });
@@ -123,6 +133,29 @@ class _HomeShellState extends State<HomeShell> {
         _account = picked;
         _api = ApiClient(base: picked.base, key: picked.key);
         _index = 0;
+      });
+    }
+  }
+
+  /// 首启模式选择：local=true 直接启动本地中心；否则进云端连接页（服务地址 + ADMIN_TOKEN）。
+  Future<void> _onWelcomeSelected(bool local) async {
+    if (local) {
+      await _enterLocal();
+      return;
+    }
+    final a = await Navigator.of(context).push<Account>(
+      MaterialPageRoute(builder: (_) => const LoginPage()),
+    );
+    if (a != null) {
+      await AccountStore().setCurrent(a.id);
+      await AccountStore().setMode('cloud');
+      await AccountStore().setOnboarded();
+      if (!mounted) return;
+      setState(() {
+        _onboarded = true;
+        _mode = 'cloud';
+        _account = a;
+        _api = ApiClient(base: a.base, key: a.key);
       });
     }
   }
@@ -196,6 +229,9 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (!_onboarded) {
+      return Scaffold(body: WelcomePage(onModeSelected: _onWelcomeSelected, busy: _hubBusy, error: _hubError));
+    }
     if (_mode == 'local' && _api != null && _account != null) {
       return _shell(context, isLocal: true);
     }

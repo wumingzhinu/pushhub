@@ -95,6 +95,11 @@ flutter build hap --release
 - 落位：Android adaptive（前景/单色层 + `@color/ic_launcher_background`，安全区内缩 61%）+ 各密度 mipmap；Windows `pushhub.ico`（16–256）；Linux hicolor 7 尺寸 + `.desktop`；iOS AppIcon 全尺寸占位。
 - CI：各平台 job 在 `flutter create` 之后执行 overlay（Android 走 `packaging/android-overlay/apply.sh`，其余直接拷贝）。
 
+## 首启模式选择（2026-12-07 v2.1.0）
+
+- 首次启动出现模式选择页：云端服务（填服务地址 + ADMIN_TOKEN）或本地服务（直接启动本地中心）。
+- 选择结果持久化（SharedPreferences `pushhub.onboarded` / `pushhub.mode`），重启不再询问；设置页「我的 → 运行模式」保留随时切换入口。
+
 ## Flutter 客户端（app/）
 
 - 本仓库交付 `app/` 源码（lib/ + pubspec.yaml + 设计 token）。平台脚手架（android/、ios/、windows/、linux/）体积大且由 `flutter create` 生成，**首次构建时执行 `flutter create --platforms=android,windows,linux .` 即可再生**，不随仓库分发。

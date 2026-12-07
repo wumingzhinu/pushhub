@@ -39,3 +39,11 @@ docker compose up -d --build
 
 - **Podman 兼容**：compose 文件按标准 Docker Compose 规范书写（无 daemon-socket 依赖、端口用高位非特权端口、volume 用相对路径），满足 rootless Podman `podman compose up` 的基本兼容；cgroups v2 已是现代发行版默认。后续可补 quadlet（systemd 单元生成）文档。
 - **kiri**：评估结论为仅适合本机开发环境（非部署目标），不作为依赖引入。
+
+## Web Push（浏览器订阅，2026-12-07 v2.1.0 上线）
+
+- 控制台「浏览器订阅（Web Push）」卡片：开启通知 → 注册 `/sw.js`（由 Worker 提供）→ `pushManager.subscribe` → 订阅上报 `/api/webpush/subscribe`。订阅的浏览器成为一个推送目标：网页关闭后也能收到系统通知。
+- 实现（CF 免费计划友好，全部 Web Crypto）：VAPID 密钥对（ES256/P-256）首次使用时生成并存 KV `wpush_vapid`，长期复用；载荷加密按 RFC 8291 `aes128gcm`（ECDH + HKDF + AES-GCM 单记录）；授权按 RFC 8292 VAPID（JWT `t=…,k=…`，aud=订阅 endpoint origin）。
+- 推送扇出：`fanOutAccount` 在渠道投递后向该用户全部浏览器订阅投递，结果与渠道一致记入推送日志（`targetType: webpush`），日志页实时可见；订阅上限 10 个/用户，失效订阅可在控制台「取消订阅」。
+- iOS：Safari 需先把站点「添加到主屏幕」才能订阅 Web Push（16.4+）；桌面 Chrome/Firefox/Edge 直接可用。
+- 测试通道说明：Worker 对同 zone 域名 / 自身 workers.dev 的 fetch 不会触发 Worker 路由（递归防护，表现为 522/1042），无法用自身做回环测试；曾用临时 service binding + `pushhub-sink` 辅助 Worker 做端到端验证（解密+VAPID 验签均通过），该测试通道与辅助资源已在验证后删除，正式部署不含。

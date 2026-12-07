@@ -21,6 +21,7 @@ class AccountStore {
   static const _kCurrent = 'pushhub.accounts.current';
   static const _kSeenIds = 'pushhub.logs.seenIds';   // 轮询去重（按账号）
   static const _kMode = 'pushhub.mode';              // 运行模式
+  static const _kOnboarded = 'pushhub.onboarded';    // 首启模式选择完成
 
   Future<List<Account>> list() async {
     final sp = await SharedPreferences.getInstance();
@@ -47,6 +48,12 @@ class AccountStore {
     await saveAll(all.where((x) => x.id != id).toList());
     final cur = await currentId();
     if (cur == id) await setCurrent(null);
+  }
+
+  /// 首启引导是否已完成（用户明确选过运行模式）
+  Future<bool> onboarded() async => (await SharedPreferences.getInstance()).getBool(_kOnboarded) ?? false;
+  Future<void> setOnboarded() async {
+    (await SharedPreferences.getInstance()).setBool(_kOnboarded, true);
   }
 
   /// 运行模式：'cloud' 云中心 | 'local' 本地中心
