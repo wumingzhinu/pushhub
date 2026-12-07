@@ -1,0 +1,15 @@
+[package]
+name = "relay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PushHub 核心域模型、渠道适配器、配置导入导出"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+base64.workspace = true
+percent-encoding.workspace = true

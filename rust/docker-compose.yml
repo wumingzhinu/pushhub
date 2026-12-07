@@ -1,0 +1,24 @@
+# docker compose up -d  →  http://<host>:8080
+# 首次启用账号体系：PUSHHUB_ADMIN_TOKEN 任意强随机串（作为 v1 兼容密钥 + admin 账号绑定）
+services:
+  pushhub:
+    build: .
+    container_name: pushhub
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PUSHHUB_ADMIN_TOKEN=${PUSHHUB_ADMIN_TOKEN:-}
+      - PUSHHUB_ADMIN_PASSWORD=${PUSHHUB_ADMIN_PASSWORD:-}
+      - PUSHHUB_ALLOW_REGISTER=${PUSHHUB_ALLOW_REGISTER:-0}
+    volumes:
+      - ./data:/data
+  # 可选：Caddy 反代 + 自动 HTTPS（生产建议）
+  # caddy:
+  #   image: caddy:2
+  #   restart: unless-stopped
+  #   ports: ["80:80", "443:443"]
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile
+  #     - caddy_data:/data
+  # volumes: { caddy_data: {} }

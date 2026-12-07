@@ -1,0 +1,26 @@
+[package]
+name = "relay-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PushHub 自建服务端：与 CF Worker 形态同一 API 契约（axum + SQLite）"
+
+[[bin]]
+name = "pushhub-server"
+path = "src/main.rs"
+
+[dependencies]
+relay-core = { path = "../relay-core" }
+axum = { version = "0.8", default-features = false, features = ["json", "http1", "tokio", "query", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2.workspace = true
+pbkdf2.workspace = true
+hmac.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

@@ -1,0 +1,224 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: "3.50.2"
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust FFI (arm64-v8a, optional)
+        working-directory: rust
+        continue-on-error: true
+        run: cargo ndk -t arm64-v8a -o ../app/android/app/src/main/jniLibs build --release -p relay-ffi
+
+      - name: Generate platform scaffolds
+        working-directory: app
+        run: flutter create --platforms=android,windows,linux,ios --project-name pushhub_app .
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build APK
+        working-directory: app
+        run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pushhub-android-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust FFI (optional)
+        working-directory: rust
+        continue-on-error: true
+        run: cargo build --release -p relay-ffi
+
+      - name: Generate platform scaffolds
+        working-directory: app
+        run: flutter create --platforms=android,windows,linux,ios --project-name pushhub_app .
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build Windows app
+        working-directory: app
+        run: flutter build windows --release
+
+      - name: Copy Rust DLL (optional)
+        shell: pwsh
+        continue-on-error: true
+        run: Copy-Item rust/target/release/relay_core_ffi.dll app/build/windows/x64/runner/Release/
+
+      - name: Zip release
+        shell: pwsh
+        run: Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath pushhub-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pushhub-windows-exe
+          path: pushhub-windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux deb
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build libgtk-3-dev pkg-config
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust FFI (optional)
+        working-directory: rust
+        continue-on-error: true
+        run: cargo build --release -p relay-ffi
+
+      - name: Generate platform scaffolds
+        working-directory: app
+        run: flutter create --platforms=android,windows,linux,ios --project-name pushhub_app .
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build Linux app
+        working-directory: app
+        run: flutter build linux --release
+
+      - name: Copy Rust FFI lib (optional)
+        continue-on-error: true
+        run: cp rust/target/release/librelay_core_ffi.so app/build/linux/x64/release/bundle/lib/
+
+      - name: Tar bundle
+        run: tar -C app/build/linux/x64/release/bundle -czf pushhub-linux-x64.tar.gz .
+
+      - name: Build deb
+        run: |
+          mkdir -p packaging/deb/usr/lib/pushhub
+          cp -r app/build/linux/x64/release/bundle/. packaging/deb/usr/lib/pushhub/
+          dpkg-deb --build --root-owner-group packaging/deb pushhub_2.0.0_amd64.deb
+
+      - name: Upload Linux tar bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: pushhub-linux-tar
+          path: pushhub-linux-x64.tar.gz
+          if-no-files-found: error
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: pushhub-linux-deb
+          path: pushhub_2.0.0_amd64.deb
+          if-no-files-found: error
+
+  ios:
+    name: iOS (unsigned, best effort)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Generate platform scaffolds
+        working-directory: app
+        run: flutter create --platforms=android,windows,linux,ios --project-name pushhub_app .
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build iOS (no codesign)
+        working-directory: app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned app
+        run: |
+          mkdir -p Payload
+          cp -r app/build/ios/iphoneos/Runner.app Payload/
+          zip -qr pushhub-ios-unsigned.zip Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pushhub-ios-unsigned
+          path: pushhub-ios-unsigned.zip
+          if-no-files-found: error
+
+  release:
+    name: Release artifacts
+    needs: [android, windows, linux]
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create rolling release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view build-latest >/dev/null 2>&1 || \
+            gh release create build-latest --title "PushHub 最新构建产物" --notes "自动构建产物（每次成功构建后覆盖更新）：Android APK / Windows exe / Linux deb+tar / iOS 未签名包（若本次成功）。安装与服务端部署见 docs/BUILD.md、docs/DEPLOY.md。"
+          gh release upload build-latest dist/* --clobber

@@ -1,0 +1,16 @@
+[package]
+name = "relay-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PushHub 客户端核心 C ABI（供 Flutter dart:ffi 加载）"
+
+[lib]
+name = "relay_core_ffi"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+relay-core = { path = "../relay-core" }
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true

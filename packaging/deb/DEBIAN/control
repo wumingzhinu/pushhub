@@ -1,0 +1,9 @@
+Package: pushhub
+Version: 2.0.0
+Section: net
+Priority: optional
+Architecture: amd64
+Depends: libgtk-3-0
+Maintainer: PushHub <pushhub@localhost>
+Description: PushHub 多平台推送中心客户端（Linux 版）
+ Flutter + Rust 客户端，连接 PushHub 中心服务（Cloudflare Workers / 自建 / EdgeOne）。

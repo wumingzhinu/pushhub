@@ -1,0 +1,15 @@
+# PushHub Worker v2（多账号）
+# 部署：1) wrangler kv namespace create KV  2) 把返回的 id 填到下面  3) wrangler deploy
+# 必填变量：ADMIN_TOKEN（管理密钥；迁移后 admin 账号密码 = ADMIN_TOKEN，请尽快在客户端改密）
+# 可选变量：PUSH_SECRET（admin 账号初始 pushKey）、ALLOW_REGISTER=1（开放自助注册）
+name = "pushhub"
+main = "worker-v2.js"
+compatibility_date = "2025-11-01"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "<替换为你的 KV namespace id>"
+
+[vars]
+# ADMIN_TOKEN = ""   # 建议用 wrangler secret put ADMIN_TOKEN
+# ALLOW_REGISTER = "1"

@@ -1,0 +1,82 @@
+/// 连接/登录：服务地址 + 管理密钥直连（v1 形态）；账号登录后续在「我的」页扩展。
+import 'package:flutter/material.dart';
+import '../core/accounts.dart';
+import 'dart:math';
+
+class LoginPage extends StatefulWidget {
+  final void Function(Account account)? onDone;
+  const LoginPage({super.key, this.onDone});
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final _base = TextEditingController();
+  final _key = TextEditingController();
+  final _label = TextEditingController();
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() { _base.dispose(); _key.dispose(); _label.dispose(); super.dispose(); }
+
+  Future<void> _connect() async {
+    setState(() { _busy = true; _error = null; });
+    final base = _base.text.trim().replaceAll(RegExp(r'/+$'), '');
+    final key = _key.text.trim();
+    if (!base.startsWith('http') || key.isEmpty) {
+      setState(() { _busy = false; _error = '请填写服务地址（https://...）与访问密钥'; });
+      return;
+    }
+    final a = Account(
+      id: 'acct-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(9999)}',
+      label: _label.text.trim().isEmpty ? base : _label.text.trim(),
+      base: base, key: key,
+    );
+    await AccountStore().upsert(a);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    widget.onDone?.call(a);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).extension<AppTokens>()!;
+    return Center(child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420), child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Icon(Icons.cell_tower, color: t.signal, size: 28),
+            const SizedBox(width: 10),
+            Text('连接 PushHub', style: Theme.of(context).textTheme.headlineSmall),
+          ]),
+          const SizedBox(height: 8),
+          Text('填写中心服务地址与访问密钥。支持 Cloudflare Workers、自建服务器与 EdgeOne 部署。',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: t.muted)),
+          const SizedBox(height: 24),
+          TextField(controller: _base, keyboardType: TextInputType.url,
+            decoration: const InputDecoration(labelText: '服务地址', hintText: 'https://push.example.com')),
+          const SizedBox(height: 12),
+          TextField(controller: _key, obscureText: true,
+            decoration: const InputDecoration(labelText: '访问密钥 (ADMIN_TOKEN)')),
+          const SizedBox(height: 12),
+          TextField(controller: _label,
+            decoration: const InputDecoration(labelText: '备注名（可选）')),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Text(_error!, style: TextStyle(color: t.fail)),
+          ],
+          const SizedBox(height: 24),
+          FilledButton(
+            onPressed: _busy ? null : _connect,
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: _busy ? const SizedBox(width: 18, height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('连接'),
+          ),
+        ]),
+      )),
+    ));
+  }
+}
