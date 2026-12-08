@@ -6,6 +6,7 @@ import '../core/accounts.dart';
 import '../core/applog.dart';
 import '../core/local_hub.dart';
 import '../core/local_hub_state.dart';
+import '../core/notify.dart';
 import '../theme/tokens.dart';
 import 'login_page.dart';
 import 'welcome_page.dart';
@@ -21,7 +22,7 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Account? _account;
   ApiClient? _api;
   String _mode = 'cloud';
@@ -36,7 +37,26 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    NotifyCenter.requestPermission(); // Android 13+ 申请 POST_NOTIFICATIONS（已授权则无感）
     _restore();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) MsgPoller.pollNow(); // 回前台立即补拉
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    MsgPoller.stop();
+    super.dispose();
+  }
+
+  /// 通知轮询跟随当前 API（账号 id 作记忆键；本地中心模式统一记 local）。
+  void _retargetPoller() {
+    MsgPoller.retarget(_api, _account?.id ?? 'local');
   }
 
   Future<void> _restore() async {
@@ -63,6 +83,7 @@ class _HomeShellState extends State<HomeShell> {
         if (_mode != 'local') {
           _account = a;
           _api = a == null ? null : ApiClient(base: a.base, key: a.key);
+          _retargetPoller();
           _mode = 'cloud';
         }
         _loading = false;
@@ -83,6 +104,7 @@ class _HomeShellState extends State<HomeShell> {
         _hubError = null;
         _account = Account(id: 'local-hub', label: '本机中心', base: hub.address, key: hub.adminToken, username: 'admin');
         _api = ApiClient(base: hub.address, key: hub.adminToken);
+        _retargetPoller();
         _index = 0;
       });
       await AccountStore().setMode('local');
@@ -122,6 +144,7 @@ class _HomeShellState extends State<HomeShell> {
         _hub = null;
         _account = a;
         _api = a == null ? null : ApiClient(base: a.base, key: a.key);
+        _retargetPoller();
         _hubBusy = false;
       });
     }
@@ -140,6 +163,7 @@ class _HomeShellState extends State<HomeShell> {
         _mode = 'cloud';
         _account = picked;
         _api = ApiClient(base: picked.base, key: picked.key);
+        _retargetPoller();
         _index = 0;
       });
     }
@@ -166,6 +190,7 @@ class _HomeShellState extends State<HomeShell> {
         _mode = 'cloud';
         _account = a;
         _api = ApiClient(base: a.base, key: a.key);
+        _retargetPoller();
       });
     }
   }
@@ -199,6 +224,7 @@ class _HomeShellState extends State<HomeShell> {
         _hub = hub;
         _account = Account(id: 'local-hub', label: '本机中心', base: hub.address, key: hub.adminToken, username: 'admin');
         _api = ApiClient(base: hub.address, key: hub.adminToken);
+        _retargetPoller();
       });
       AppLog.info(AppLogCat.hub, '本地中心已（重）启动：${hub.address}（driver=${hub.driver}, port=${hub.port}）');
     } catch (e) {

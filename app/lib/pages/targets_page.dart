@@ -150,6 +150,7 @@ class _TargetEditorSheetState extends State<_TargetEditorSheet> {
   final TextEditingController _idCtrl = TextEditingController();
   final TextEditingController _cfgCtrl = TextEditingController();
   final TextEditingController _freeTypeCtrl = TextEditingController();
+  final TextEditingController _groupCtrl = TextEditingController();
   final Map<String, TextEditingController> _fields = {};
   final Map<String, String> _errs = {};
   String? _global;
@@ -170,6 +171,7 @@ class _TargetEditorSheetState extends State<_TargetEditorSheet> {
     _advanced = exType.isNotEmpty && !widget.types.containsKey(exType) && !_typeFreeText;
     final exId = (ex?['id'] ?? '').toString();
     _idCtrl.text = exId.isNotEmpty ? exId : _defaultId();
+    _groupCtrl.text = (ex?['group'] ?? '').toString();
     _freeTypeCtrl.text = exType;
     if (_advanced) {
       _cfgCtrl.text = const JsonEncoder.withIndent('  ').convert(_exCfg);
@@ -182,6 +184,7 @@ class _TargetEditorSheetState extends State<_TargetEditorSheet> {
   void dispose() {
     _idCtrl.dispose();
     _cfgCtrl.dispose();
+    _groupCtrl.dispose();
     _freeTypeCtrl.dispose();
     _fields.values.forEach((c) => c.dispose());
     super.dispose();
@@ -311,7 +314,10 @@ class _TargetEditorSheetState extends State<_TargetEditorSheet> {
       _global = global;
     });
     if (global != null || id.isEmpty) return null;
-    return {'id': id, 'type': type, 'config': cfg, 'enabled': true};
+    return {
+      'id': id, 'type': type, 'config': cfg, 'enabled': true,
+      if (_groupCtrl.text.trim().isNotEmpty) 'group': _groupCtrl.text.trim(),
+    };
   }
 
   Widget _fieldTile(String key) {
@@ -377,6 +383,14 @@ class _TargetEditorSheetState extends State<_TargetEditorSheet> {
                     if (v != null) _onTypeChanged(v);
                   },
                 ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _groupCtrl,
+                decoration: const InputDecoration(
+                  labelText: '分组 / 标签（可选）',
+                  hintText: '如：家人、工作；发送时可按组定向推送',
+                ),
+              ),
               const SizedBox(height: 10),
               TextField(
                 controller: _idCtrl,
