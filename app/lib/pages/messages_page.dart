@@ -271,9 +271,10 @@ class _MessagesPageState extends State<MessagesPage> with SingleTickerProviderSt
                   style: TextStyle(fontSize: 13, color: t.muted), textAlign: TextAlign.center),
               ])),
             ])
-          : ListView.builder(
+          : ListView.separated(
               padding: const EdgeInsets.only(bottom: 24),
               itemCount: list.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 4),
               itemBuilder: (ctx, i) {
                 final m = Map<String, dynamic>.from(list[i] as Map);
                 final rs = (m['results'] as List?) ?? const [];

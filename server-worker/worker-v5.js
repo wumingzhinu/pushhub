@@ -1319,7 +1319,7 @@ const APP_HTML = `<!DOCTYPE html>
 <style>
 :root{
   --bg:#F1F3F8; --surface:#FFFFFF; --surface2:#EEF1F6; --line:#E3E8F0;
-  --fg:#1A2233; --muted:#6B7A90; --accent:#4A6CF7; --ok:#16A34A; --err:#E5484D;
+  --fg:#1A2233; --muted:#57657C; --accent:#4361EC; --ok:#16A34A; --err:#E5484D;
   --radius:14px;
 }
 @media (prefers-color-scheme: light){
@@ -1436,7 +1436,7 @@ main{max-width:640px;padding:14px}
 .mgrid{display:none;padding:4px 0 14px}
 .mrow.open + .mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tile{display:flex;align-items:center;gap:9px;background:#F3F6FC;border:1px solid #E3E8F0;border-radius:12px;padding:12px 14px;font-size:14px;min-height:44px;cursor:pointer;color:var(--fg)}
-.tile:active{background:#E8EEFA}
+html{scroll-padding-top:88px;-webkit-text-size-adjust:100%}.tile:active{background:#E8EEFA}.ptile:active,.mrow:active{background:#F3F6FC}.tile:active{background:#DCE5F6}.tile,.ptile,.mrow,.hbtn,button,.diag{transition:background-color .15s ease,color .15s ease,transform .06s ease}.hbtn:active{transform:scale(.97)}button:active{transform:scale(.98)}.panel{animation:phIn .18s ease}@keyframes phIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .tile .dot{width:6px;height:6px;border-radius:50%;background:#4A6CF7;flex:none}
 .pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px 8px;padding:18px 6px}
 .ptile{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;cursor:pointer;color:var(--fg)}
@@ -2217,7 +2217,7 @@ async function handle(request, env) {
   try {
     if (url.pathname === '/health') {
       const idx = (await kvGet(env, 'useridx')) || [];
-      return json({ ok: true, service: 'pushhub', version: '2.5.3-toastfix', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
+      return json({ ok: true, service: 'pushhub', version: '2.5.4-uipolish.2', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
     }
     if (url.pathname === '/' || url.pathname === '/app' || url.pathname === '/app/') return text(APP_HTML, 200, { 'Content-Type': 'text/html; charset=utf-8' });
     if (url.pathname === '/login') return Response.redirect(url.origin + '/app', 302);
@@ -2415,7 +2415,7 @@ const ADMIN_HTML = `<!DOCTYPE html>
 <style>
 :root{
   --bg:#F1F3F8; --surface:#FFFFFF; --surface2:#EEF1F6; --line:#E3E8F0;
-  --fg:#1A2233; --dim:#6B7A90; --accent:#4A6CF7; --accent-ink:#FFFFFF;
+  --fg:#1A2233; --dim:#6B7A90; --accent:#4361EC; --accent-ink:#FFFFFF;
   --ok:#16A34A; --err:#E5484D; --focus:#4A6CF7;
 }
 @media (prefers-color-scheme: light){
@@ -2583,7 +2583,7 @@ main{max-width:640px;padding:14px}
 .mgrid{display:none;padding:4px 0 14px}
 .mrow.open + .mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tile{display:flex;align-items:center;gap:9px;background:#F3F6FC;border:1px solid #E3E8F0;border-radius:12px;padding:12px 14px;font-size:14px;min-height:44px;cursor:pointer;color:var(--fg)}
-.tile:active{background:#E8EEFA}
+html{scroll-padding-top:88px;-webkit-text-size-adjust:100%}.tile:active{background:#E8EEFA}.ptile:active,.mrow:active{background:#F3F6FC}.tile:active{background:#DCE5F6}.tile,.ptile,.mrow,.hbtn,button,.diag{transition:background-color .15s ease,color .15s ease,transform .06s ease}.hbtn:active{transform:scale(.97)}button:active{transform:scale(.98)}.panel{animation:phIn .18s ease}@keyframes phIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .tile .dot{width:6px;height:6px;border-radius:50%;background:#4A6CF7;flex:none}
 .pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px 8px;padding:18px 6px}
 .ptile{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;cursor:pointer;color:var(--fg)}
