@@ -82,9 +82,9 @@ class _AppLogPageState extends State<AppLogPage> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).extension<AppTokens>()!;
-    final cats = const <(String, String)>[
-      ('all', '全部'), (AppLogCat.conn, '连接'), (AppLogCat.push, '推送'),
-      (AppLogCat.hub, '本地中心'), (AppLogCat.mode, '模式'), (AppLogCat.app, '应用'),
+    final cats = const <MapEntry<String, String>>[
+      MapEntry('all', '全部'), MapEntry(AppLogCat.conn, '连接'), MapEntry(AppLogCat.push, '推送'),
+      MapEntry(AppLogCat.hub, '本地中心'), MapEntry(AppLogCat.mode, '模式'), MapEntry(AppLogCat.app, '应用'),
     ];
     return Scaffold(
       appBar: AppBar(
@@ -101,11 +101,11 @@ class _AppLogPageState extends State<AppLogPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
           child: Wrap(spacing: 8, runSpacing: 4, children: [
-            for (final (v, label) in cats)
+            for (final e in cats)
               FilterChip(
-                label: Text(label),
-                selected: _cat == v,
-                onSelected: (_) { setState(() => _cat = v); _refresh(); },
+                label: Text(e.value),
+                selected: _cat == e.key,
+                onSelected: (_) { setState(() => _cat = e.key); _refresh(); },
                 visualDensity: VisualDensity.compact,
               ),
             FilterChip(
@@ -135,7 +135,7 @@ class _AppLogPageState extends State<AppLogPage> {
                     }
                   }),
               ]))),
-          )),
+          ),
         Expanded(child: _entries.isEmpty
           ? Center(child: Text('暂无日志', style: TextStyle(color: t.muted)))
           : ListView.builder(
