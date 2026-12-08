@@ -201,8 +201,12 @@ class _TargetEditorSheetState extends State<_TargetEditorSheet> {
     return id;
   }
 
-  Map<String, dynamic>? get _typeDef =>
-      _type.isEmpty ? null : (widget.types[_type] as Map?);
+  Map<String, dynamic>? get _typeDef {
+    if (_type.isEmpty) return null;
+    final raw = widget.types[_type];
+    if (raw == null) return null;
+    return Map<String, dynamic>.from(raw as Map);
+  }
 
   void _buildFields() {
     _fields.clear();
