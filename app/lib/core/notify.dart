@@ -31,9 +31,17 @@ class NotifyCenter {
   }
 
   /// 系统通知是否可用（Android 13+ 未授权 / 用户在系统设置关闭 → false）。
+  /// areNotificationsEnabled 在 Android 平台实现上（fln 18 API）；其余平台由插件按能力处理。
   static Future<bool> get enabled async {
     await init();
-    return await _p.areNotificationsEnabled() ?? false;
+    try {
+      final a = _p
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      if (a != null) return await a.areNotificationsEnabled() ?? false;
+    } catch (e) {
+      AppLog.warn(AppLogCat.app, '通知可用性查询失败', detail: '$e');
+    }
+    return true;
   }
 
   /// 申请 POST_NOTIFICATIONS（Android 13+ 弹系统对话框，已授权则无感）；返回最新可用状态。
