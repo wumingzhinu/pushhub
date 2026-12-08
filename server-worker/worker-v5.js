@@ -612,6 +612,7 @@ async function parseIncoming(request) {
   const url = new URL(request.url);
   const ct = (request.headers.get('Content-Type') || '').toLowerCase();
   let title = '', content = '', image = null;
+  let extraTargets = null, extraGroups = null;
 
   const fromBase64 = (s, mime) => {
     try {
@@ -659,6 +660,8 @@ async function parseIncoming(request) {
       if (typeof data === 'string' || Array.isArray(data)) {
         content = normContent(data);
       } else {
+        if (Array.isArray(data.targets)) extraTargets = data.targets.map(String);
+        if (Array.isArray(data.targetGroups)) extraGroups = data.targetGroups.map(String);
         title = normContent(data.title ?? data.Title ?? data.subject ?? data.msg_title ?? '');
         content = normContent(data.content ?? data.Content ?? data.desp ?? data.message ?? data.body ?? data.msg ?? '');
         if (!title && !content && data.text != null) content = normContent(data.text);
@@ -682,7 +685,7 @@ async function parseIncoming(request) {
   }
 
   const text = [title, content].filter((s) => s && s.trim()).join('\n');
-  return { title, content, text, image };
+  return { title, content, text, image, targets: extraTargets, targetGroups: extraGroups };
 }
 
 // ============================ 扇出 ============================
@@ -904,12 +907,15 @@ async function doLLMSummary(env, u, body) {
   return { ok: true, summary: r.summary, model: r.model || '', count: picked.length };
 }
 
-async function sendAndRecord(env, u, origin, title, content, targetIds) {
+async function sendAndRecord(env, u, origin, title, content, targetIds, targetGroups) {
   const cfgAll = await loadUserConfig(env, u.id);
   let targets = (cfgAll.targets || []).filter((t) => t.enabled !== false);
   if (Array.isArray(targetIds) && targetIds.length) {
     const wanted = {}; targetIds.forEach((x) => { wanted[x] = 1; });
     targets = targets.filter((t) => wanted[t.id]);
+  } else if (Array.isArray(targetGroups) && targetGroups.length) {
+    const wg = {}; targetGroups.forEach((x) => { wg[String(x)] = 1; });
+    targets = targets.filter((t) => wg[String(t.group || '')]);
   }
   const msg = { title: title || DEFAULT_TITLE, content: content || '', text: (title || DEFAULT_TITLE) + '\n' + (content || ''), image: null };
   const results = await fanOutAccount(env, u, msg, origin, targets);
@@ -1046,7 +1052,7 @@ async function handleAccountData(env, request, url, u) {
   if (p === '/api/send' && request.method === 'POST') {
     const b = await readJson(request);
     if (!String(b.content || '').trim()) return json({ error: '内容不能为空' }, 400);
-    const results = await sendAndRecord(env, u, url.origin, clip(String(b.title || '').trim(), 200), clip(String(b.content || ''), 3000), b.targets);
+    const results = await sendAndRecord(env, u, url.origin, clip(String(b.title || '').trim(), 200), clip(String(b.content || ''), 3000), b.targets, b.groups);
     return json({ ok: true, results });
   }
   if (p === '/api/messages/resend' && request.method === 'POST') {
@@ -1286,7 +1292,7 @@ async function handleCompat(env, request, url) {
   if (p === '/admin/api/send' && request.method === 'POST') {
     const b = await readJson(request);
     if (!String(b.content || '').trim()) return json({ error: '内容不能为空' }, 400);
-    const results = await sendAndRecord(env, u, url.origin, clip(String(b.title || '').trim(), 200), clip(String(b.content || ''), 3000), b.targets);
+    const results = await sendAndRecord(env, u, url.origin, clip(String(b.title || '').trim(), 200), clip(String(b.content || ''), 3000), b.targets, b.groups);
     return json({ ok: true, results });
   }
   if (p === '/admin/api/messages/resend' && request.method === 'POST') {
@@ -1436,7 +1442,23 @@ main{max-width:640px;padding:14px}
 .mgrid{display:none;padding:4px 0 14px}
 .mrow.open + .mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tile{display:flex;align-items:center;gap:9px;background:#F3F6FC;border:1px solid #E3E8F0;border-radius:12px;padding:12px 14px;font-size:14px;min-height:44px;cursor:pointer;color:var(--fg)}
-html{scroll-padding-top:88px;-webkit-text-size-adjust:100%}.tile:active{background:#E8EEFA}.ptile:active,.mrow:active{background:#F3F6FC}.tile:active{background:#DCE5F6}.tile,.ptile,.mrow,.hbtn,button,.diag{transition:background-color .15s ease,color .15s ease,transform .06s ease}.hbtn:active{transform:scale(.97)}button:active{transform:scale(.98)}.panel{animation:phIn .18s ease}@keyframes phIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+html{scroll-padding-top:88px;-webkit-text-size-adjust:100%}.tile:active{background:#E8EEFA}
+.ptabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.ptab{min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:18px;background:#fff;color:var(--muted);font-size:13px;cursor:pointer}
+.ptab.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.doctitle{font-weight:600;font-size:15px;margin-bottom:8px;color:var(--fg)}
+.docbox{font-size:13px;line-height:1.6;color:var(--fg);overflow-x:auto}
+.warnbar{margin-top:10px;padding:8px 10px;border-radius:8px;background:#FFF4E5;color:#8A4B00;font-size:12px;line-height:1.5}
+.dtable{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
+.dtable th{background:var(--accent);color:#fff;text-align:left;padding:8px 10px;white-space:nowrap}
+.dtable td{border-bottom:1px solid var(--line);padding:8px 10px;vertical-align:top;word-break:break-word}
+.dtable tr:nth-child(even) td{background:#F7F9FD}
+.dcode{background:#1E2430;color:#E6EDF7;border-radius:8px;padding:12px;font-family:monospace;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;margin:8px 0}
+.readonly{background:#F5F7FB;border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px;font-size:12px;white-space:pre-wrap;word-break:break-word}
+.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+.pager button{min-height:32px;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--accent);cursor:pointer}
+.pager button.on{background:var(--accent);color:#fff}
+.apiex{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#F8FAFF}.apiex .exrow{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg)}.exbtn{margin-left:auto}.excode{margin:8px 0 6px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:var(--fg);background:transparent}.exnote{font-size:12px;color:var(--muted);line-height:1.5}.tgtbox{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:8px}.tgchk{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--fg);min-height:28px}.ptile:active,.mrow:active{background:#F3F6FC}.tile:active{background:#DCE5F6}.tile,.ptile,.mrow,.hbtn,button,.diag{transition:background-color .15s ease,color .15s ease,transform .06s ease}.hbtn:active{transform:scale(.97)}button:active{transform:scale(.98)}.panel{animation:phIn .18s ease}@keyframes phIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .tile .dot{width:6px;height:6px;border-radius:50%;background:#4A6CF7;flex:none}
 .pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px 8px;padding:18px 6px}
 .ptile{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;cursor:pointer;color:var(--fg)}
@@ -1472,7 +1494,7 @@ section.panel{display:none}
 <main id="appMain">
   <div id="banner" class="banner" role="alert"><span id="bannerText"></span><button class="ghost" onclick="hideBanner()">知道了</button></div>
 
-  <div class="hero"><div class="hero-top"><div class="avatar" id="heroAvatar">P</div><div class="hero-info"><div class="hero-name" id="heroName">…</div><div class="hero-sub" id="heroStats"></div></div></div><div class="hero-btns"><button class="hbtn ghosted" onclick="navSend()">发送推送</button><button class="hbtn solid" onclick="doLogout()">退出登录</button></div></div><div class="mlabel">主菜单</div><div class="menucard"><div class="mrow open" onclick="toggleMenu(this)"><svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7"/></svg><span class="mt">发送消息</span><span class="chev">▾</span></div><div class="mgrid"><div class="tile" onclick="navSend()"><span class="dot"></span>发送推送</div><div class="tile" onclick="navMsgs()"><span class="dot"></span>消息列表</div><div class="tile" onclick="doToday()"><span class="dot"></span>AI 总结（今日）</div><div class="tile" onclick="openSec('sec-targets');testAll()"><span class="dot"></span>测试推送</div><div class="tile" onclick="navApi()"><span class="dot"></span>推送地址</div><div class="tile" onclick="openSec('sec-wpush')"><span class="dot"></span>浏览器通知</div></div></div><div class="mlabel">个人中心</div><div class="menucard"><div class="pgrid"><div class="ptile" onclick="navTargets()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg><span>推送目标</span></div><div class="ptile" onclick="openSec('sec-logs')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>投递日志</span></div><div class="ptile" onclick="openSec('sec-account')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 8 0 0 1 16 0v1"/></svg><span>账号与密钥</span></div><div class="ptile" onclick="navSettings()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg><span>推送设置</span></div><div class="ptile" onclick="openSec('sec-wpush')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span>浏览器订阅</span></div><div class="ptile" id="tile-admin" style="display:none" onclick="openSec('sec-admin')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>用户管理</span></div></div></div><button class="logoutbtn" onclick="doLogout()">退出登录</button>
+  <div class="hero"><div class="hero-top"><div class="avatar" id="heroAvatar">P</div><div class="hero-info"><div class="hero-name" id="heroName">…</div><div class="hero-sub" id="heroStats"></div></div></div><div class="hero-btns"><button class="hbtn ghosted" onclick="navSend()">发送推送</button><button class="hbtn solid" onclick="doLogout()">退出登录</button></div></div><div class="mlabel">主菜单</div><div class="menucard"><div class="mrow open" onclick="toggleMenu(this)"><svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7"/></svg><span class="mt">发送消息</span><span class="chev">▾</span></div><div class="mgrid"><div class="tile" onclick="openSec('sec-send1','s1_title')"><span class="dot"></span>一对一消息</div><div class="tile" onclick="navSend()"><span class="dot"></span>一对多消息</div><div class="tile" onclick="navMsgs()"><span class="dot"></span>消息列表</div><div class="tile" onclick="doToday()"><span class="dot"></span>AI 总结（今日）</div><div class="tile" onclick="openSec('sec-targets');testAll()"><span class="dot"></span>测试推送</div><div class="tile" onclick="navApi()"><span class="dot"></span>推送地址</div><div class="tile" onclick="openSec('sec-wpush')"><span class="dot"></span>浏览器通知</div><div class="tile" onclick="navAccount()"><span class="dot"></span>账号与密钥</div><div class="tile" onclick="openSec('sec-doc')"><span class="dot"></span>接口文档</div></div></div><div class="mlabel">个人中心</div><div class="menucard"><div class="pgrid"><div class="ptile" onclick="navTargets()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg><span>推送目标</span></div><div class="ptile" onclick="openSec('sec-logs')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>投递日志</span></div><div class="ptile" onclick="navSettings()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg><span>推送设置</span></div><div class="ptile" onclick="openSec('sec-wpush')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span>浏览器订阅</span></div><div class="ptile" id="tile-admin" style="display:none" onclick="openSec('sec-admin')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>用户管理</span></div></div></div><button class="logoutbtn" onclick="doLogout()">退出登录</button>
 
   <section id="sec-api" class="panel">
     <h2>推送接口</h2>
@@ -1483,6 +1505,55 @@ section.panel{display:none}
         <button class="ghost" onclick="regenKey()">重新生成</button>
       </div>
       <div class="hint">POST/GET 这个地址即可推送（也接受 /notify、/webhook 前缀）。支持 JSON / 表单 / multipart / 纯文本，可加 ?group=群组名 定向协作空间。重新生成后旧地址立即失效。</div>
+    </div>
+  </section>
+
+  <section id="sec-doc" class="panel">
+    <h2>接口文档 <span class="count">按 pushplus 一对多消息页结构整理</span></h2>
+    <div class="card">
+      <div class="doctitle">用户 Token <span class="count">兼容密钥 · 泄露会导致账号被冒用来发送消息</span></div>
+      <div id="doc_token" class="docbox"></div>
+      <div class="warnbar">⚠ 泄露 token 会导致账号被冒用来发送消息！请勿把完整密钥发给他人或提交到公开仓库。</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">消息 Token <span class="count">推送地址 · 用户 token 与消息 token 均可用于发送消息</span></div>
+      <div id="doc_msgtoken" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">群组管理 <span class="count">目标分组 / 标签</span></div>
+      <div class="ptabs"><button class="ptab on" data-gtab="mine" onclick="docGroupTab('mine')">创建的群组</button><button class="ptab" data-gtab="joined" onclick="docGroupTab('joined')">加入的群组</button></div>
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="navTargets()">新增群组</button><button class="ghost" onclick="renderDoc()">刷新列表</button></div>
+      <div id="doc_groups" class="docbox"></div>
+      <div class="warnbar">⚠ 群组仅对「按组定向」发送生效；未分组的目标仍会收到广播消息。</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">试一试 <span class="count">一对一 / 一对多发送</span></div>
+      <div class="docbox">在上方「一对一消息」「一对多消息」面板填写并发送；消息示例可从内容框旁的下拉选择，发送前可点「预览消息」确认。</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">发送结果查询 <span class="count">按消息流水号查投递结果</span></div>
+      <label for="doc_qid">消息流水号（多个用逗号隔开）</label>
+      <input id="doc_qid" placeholder="请输入消息流水号，多个用逗号隔开">
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="docQueryResult()">查询结果</button></div>
+      <div id="doc_result" class="readonly" style="margin-top:10px">暂无查询结果</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">调用方式 <span class="count">更多使用方式见下方参数表与枚举</span></div>
+      <div class="ptabs"><button class="ptab on" data-apitab="send" onclick="docApiTab('send')">发消息接口</button><button class="ptab" data-apitab="multi" onclick="docApiTab('multi')">多渠道发送接口</button><button class="ptab" data-apitab="mail" onclick="docApiTab('mail')">邮件推送</button></div>
+      <div class="ptabs" style="margin-top:8px"><button class="ptab on" data-method="GET" onclick="docMethod('GET')">GET</button><button class="ptab" data-method="POST" onclick="docMethod('POST')">POST</button><button class="ptab" data-method="PUT" onclick="docMethod('PUT')">PUT</button><button class="ptab" data-method="DELETE" onclick="docMethod('DELETE')">DELETE</button></div>
+      <div id="doc_api" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">模板枚举 <span class="count">消息格式</span></div>
+      <div id="doc_tpl" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">发送渠道枚举 <span class="count">PushHub 已接入渠道</span></div>
+      <div id="doc_chn" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">返回码说明 <span class="count">PushHub 接口返回码</span></div>
+      <div id="doc_codes" class="docbox"></div>
     </div>
   </section>
 
@@ -1531,10 +1602,22 @@ section.panel{display:none}
     </details>
   </section>
 
+  <section id="sec-send1" class="panel">
+    <h2>一对一消息 <span class="count">发送给单个目标</span></h2>
+    <div class="card">
+      <select id="s1_target" style="width:100%"></select>
+      <input id="s1_title" placeholder="标题（可留空，默认「推送通知」）" style="margin-top:8px">
+      <textarea id="s1_content" rows="3" placeholder="内容（必填）" style="margin-top:8px"></textarea>
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="sendOne()">发送给该目标</button></div>
+      <div id="s1_apiex" class="apiex"></div>
+    </div>
+  </section>
   <section id="sec-msgs" class="panel">
     <h2>消息 <span id="msgcnt" class="count"></span></h2>
     <div class="card">
-      <input id="m_title" placeholder="标题（可留空，默认「推送通知」）">
+      <select id="m_group" onchange="renderSendTargets()" style="width:auto;min-width:130px"><option value="">全部分组（广播）</option></select>
+      <div id="m_targets" class="tgtbox"></div>
+      <input id="m_title" placeholder="标题（可留空，默认「推送通知」）" style="margin-top:8px">
       <textarea id="m_content" rows="3" placeholder="内容（必填）" style="margin-top:8px"></textarea>
       <div class="row" style="margin-top:10px">
         <button class="primary" onclick="sendMsg()">发送推送</button>
@@ -1544,6 +1627,7 @@ section.panel{display:none}
         <select id="m_filter" onchange="renderMsgs()" style="width:auto;min-width:110px"><option value="all">全部状态</option><option value="ok">全部成功</option><option value="fail">有失败</option></select>
         <input id="m_search" placeholder="搜索标题/内容" style="flex:1;min-width:150px" oninput="renderMsgs()">
       </div>
+      <div id="m_apiex" class="apiex"></div>
       <div id="m_sum" class="msg" style="display:none;white-space:pre-wrap"></div>
       <div id="msgs" style="margin-top:12px"></div>
     </div>
@@ -1606,7 +1690,8 @@ section.panel{display:none}
   <form id="dlgForm" novalidate>
     <div class="dlg-b">
       <div class="fgrid two">
-        <div><label for="f_name">名称</label><input id="f_name" placeholder="例如：我的企微群"></div>
+        <div><label for="f_name">名称</label><input id="f_name" placeholder="例如：我的企微群">
+        <input id="f_group" placeholder="分组/标签（可选，如：家人、工作）"></div>
         <div><label for="f_type">类型</label><select id="f_type" onchange="renderFields()"></select></div>
         <div><label for="f_enabled">状态</label><select id="f_enabled"><option value="1">启用</option><option value="0">停用</option></select></div>
       </div>
@@ -1745,6 +1830,7 @@ function renderAll(){
   fillSettings(); renderTargets(); renderLogs(STATE.logs); loadMsgs(); wpRefresh();
   renderHero();
   ckLoad();
+  renderDoc();
 }
 
 /* ---------- 兼容密钥（ADMIN_TOKEN，仅管理员） ---------- */
@@ -1754,7 +1840,7 @@ async function ckLoad(){
   if(!ME||ME.role!=='admin'){ $('ckSec').style.display='none'; return; }
   try{
     var j=await (await api('/api/compatkey')).json();
-    if(j.ok){ CK=j.key; $('ck_val').value=ckMask(CK); $('ck_val').type='password'; $('ckEye').textContent='显示'; $('ckCopyBtn').style.display='none'; $('ckMsg').textContent=''; $('ckSec').style.display=''; }
+    if(j.ok){ CK=j.key; $('ck_val').value=ckMask(CK); $('ck_val').type='password'; $('ckEye').textContent='显示'; $('ckCopyBtn').style.display='none'; $('ckMsg').textContent=''; $('ckSec').style.display=''; if(typeof renderDoc==='function') renderDoc(); }
   }catch(e){ $('ckMsg').textContent='读取失败：'+e.message; }
 }
 function ckToggle(){
@@ -1826,6 +1912,7 @@ function targetClass(t){
   return '';
 }
 function renderTargets(){
+  fillSendUI();
   var box=$('targets'), ts=(STATE&&STATE.targets)||[];
   var on=ts.filter(function(t){return t.enabled!==false}).length;
   $('cnt').textContent=ts.length?ts.length+' 个 · 启用 '+on+' 个':'';
@@ -1836,7 +1923,7 @@ function renderTargets(){
     return '<div class="t '+targetClass(t)+'" data-id="'+h(t.id)+'">'
       +'<span class="led" aria-hidden="true"></span>'
       +'<div class="body"><div class="name">'+h(t.name||lab)
-      +'<span class="tag">'+h(lab)+'</span>'
+      +'<span class="tag">'+h(lab)+'</span>'+(t.group?'<span class="tag">'+h(t.group)+'</span>':'')
       +(t.enabled===false?'<span class="tag">已停用</span>':'')
       +'</div>'
       +(keys?'<div class="meta">'+keys+'</div>':'')
@@ -1878,14 +1965,14 @@ function fadvToggle(){
 }
 function openAdd(){
   EDIT=null; $('dlgTitle').textContent='添加目标';
-  $('f_name').value=''; $('f_enabled').value='1'; $('f_err').textContent='';
+  $('f_name').value=''; $('f_group').value=''; $('f_enabled').value='1'; $('f_err').textContent='';
   $('f_adv').checked=false; fadvToggle(); $('f_json').value='';
   renderFields(null); dlg.showModal(); $('f_name').focus();
 }
 function openEdit(id){
   var t=STATE.targets.find(function(x){return x.id===id}); if(!t) return;
   EDIT=t; $('dlgTitle').textContent='编辑目标';
-  $('f_name').value=t.name||''; $('f_type').value=t.type;
+  $('f_name').value=t.name||''; $('f_group').value=t.group||''; $('f_type').value=t.type;
   $('f_enabled').value=t.enabled===false?'0':'1'; $('f_err').textContent='';
   var known=!!STATE.types[t.type];
   $('f_adv').checked=!known; fadvToggle();
@@ -1898,13 +1985,13 @@ function collect(){
   if($('f_adv').checked){
     var p=JSON.parse($('f_json').value.trim()||'{}');
     if(!p||typeof p!=='object'||Array.isArray(p)) throw new Error('配置必须是 JSON 对象');
-    return {name:$('f_name').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:p};
+    return {name:$('f_name').value.trim(),group:$('f_group').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:p};
   }
   var def=STATE.types[type]; if(!def) throw new Error('未知渠道类型，请改用高级模式');
   def.fields.forEach(function(f){
     var el=$('c_'+f.key); if(el && el.value.trim()!=='') cfg[f.key]=el.value.trim();
   });
-  return {name:$('f_name').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:cfg};
+  return {name:$('f_name').value.trim(),group:$('f_group').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:cfg};
 }
 $('dlgForm').addEventListener('submit',function(e){
   e.preventDefault();
@@ -2031,12 +2118,197 @@ function mtoggle(id){if(MOPEN[id])delete MOPEN[id];else MOPEN[id]=1;renderMsgs()
 async function sendMsg(){
   var content=($('m_content').value||'').trim();
   if(!content){toast('内容不能为空');return}
+  var sel=pickSendIds();
+  var body={title:($('m_title').value||'').trim(),content:content};
+  var boxes=document.querySelectorAll('.tgid');
+  if(sel.ids.length && sel.ids.length < boxes.length) body.targets=sel.ids;
+  if(sel.groups) body.groups=sel.groups;
   try{
-    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:($('m_title').value||'').trim(),content:content})});
+    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     var j=await r.json().catch(function(){return{}});
     if(j.ok){$('m_title').value='';$('m_content').value='';toast('已发送');loadMsgs()}
     else toast('发送失败：'+(j.error||('HTTP '+r.status)));
   }catch(e){toast('发送失败：'+e.message)}
+}
+function pickSendIds(){
+  var ids=[];var boxes=document.querySelectorAll('.tgid:checked');
+  boxes.forEach(function(x){ids.push(x.value)});
+  var g=$('m_group')?$('m_group').value:'';
+  return {ids:ids,groups:g?[g]:undefined};
+}
+async function sendOne(){
+  var id=$('s1_target')?$('s1_target').value:'', content=($('s1_content').value||'').trim();
+  if(!id){toast('请先选择目标');return}
+  if(!content){toast('内容不能为空');return}
+  try{
+    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:($('s1_title').value||'').trim(),content:content,targets:[id]})});
+    var j=await r.json().catch(function(){return{}});
+    if(j.ok){$('s1_title').value='';$('s1_content').value='';toast('已发送给 1 个目标');loadMsgs()}
+    else toast('发送失败：'+(j.error||('HTTP '+r.status)));
+  }catch(e){toast('发送失败：'+e.message)}
+}
+function fillSendUI(){
+  var ts=(STATE&&STATE.targets||[]).filter(function(t){return t.enabled!==false});
+  var gs={}; ts.forEach(function(t){var g=String(t.group||'').trim(); if(g) gs[g]=1});
+  var s1=$('s1_target');
+  if(s1){var cur=s1.value; s1.innerHTML=ts.map(function(t){var g=t.group?'（'+h(t.group)+'）':'';return '<option value="'+h(t.id)+'">'+h(t.name||t.id)+g+'</option>'}).join('')||'<option value="">（无启用目标）</option>'; if(cur) s1.value=cur;}
+  var sel=$('m_group');
+  if(sel){var cur2=sel.value; var opts='<option value="">全部分组（广播）</option>'+Object.keys(gs).map(function(g){return '<option value="'+h(g)+'">'+h(g)+'</option>'}).join(''); sel.innerHTML=opts; sel.value=(cur2&&gs[cur2])?cur2:'';}
+  renderSendTargets(); renderApiExamples();
+}
+function renderSendTargets(){
+  var box=$('m_targets'); if(!box) return;
+  var g=$('m_group')?$('m_group').value:'';
+  var ts=(STATE&&STATE.targets||[]).filter(function(t){return t.enabled!==false&&(!g||String(t.group||'')===g)});
+  box.innerHTML=ts.length?ts.map(function(t){return '<label class="tgchk"><input type="checkbox" class="tgid" value="'+h(t.id)+'" checked> '+h(t.name||t.id)+(t.group?' <span class="tag">'+h(t.group)+'</span>':'')+'</label>'}).join(''):'<span class="empty">该分组暂无启用目标</span>';
+}
+
+var DOC_GTAB='mine', DOC_API='send', DOC_METHOD='GET', DOC_PAGE=1;
+var NL2=String.fromCharCode(10);
+function docGroupTab(t){DOC_GTAB=t;DOC_PAGE=1;renderDoc()}
+function docApiTab(t){DOC_API=t;renderDoc()}
+function docMethod(m){DOC_METHOD=m;renderDoc()}
+function docMask(v){var x=String(v||'');return x.length>10?x.slice(0,4)+'******'+x.slice(-4):(x?x.slice(0,2)+'**':'（未获取）')}
+function docTable(cols,rows){
+  var NL=String.fromCharCode(10);
+  var head='<table class="dtable"><thead><tr>'+cols.map(function(c){return '<th>'+h(c)+'</th>'}).join('')+'</tr></thead><tbody>';
+  var body=rows.map(function(r){return '<tr>'+r.map(function(c){return '<td>'+h(String(c))+'</td>'}).join('')+'</tr>'}).join(NL);
+  return head+body+'</tbody></table>';
+}
+function renderDoc(){
+  var NL=String.fromCharCode(10), Q=String.fromCharCode(39);
+  var tok=$('doc_token'); if(!tok) return;
+  var full=(typeof CK!=='undefined'&&CK)?CK:'';
+  var tb='<div class="row" style="align-items:center;gap:8px"><span class="mono">'+h(docMask(full))+'</span>';
+  if(full) tb+='<button class="ghost" onclick="docEye()">显示/隐藏</button>';
+  if(typeof ckCopy==='function') tb+='<button class="ghost" onclick="ckCopy()">一键复制</button>';
+  if(typeof ckRotate==='function') tb+='<button class="ghost" onclick="ckRotate()">更换 token</button>';
+  tok.innerHTML=tb+'</div>';
+  var mt=$('doc_msgtoken');
+  if(mt){
+    var path=(STATE&&STATE.pushPath)||'/push/pkXX…';
+    var base=location.origin+path;
+    mt.innerHTML='<div class="mono">'+h(base)+'</div><div class="row" style="margin-top:8px">'
+      +'<button class="primary" onclick="copyUrl()">一键复制</button>'
+      +(typeof regenKey==='function'?'<button class="ghost" onclick="regenKey()">刷新 / 重新生成</button>':'')+'</div>'
+      +'<div class="hint">消息 token 和用户 token 均可用于发送消息；重新生成后旧地址立即失效。</div>';
+  }
+  var gb=$('doc_groups');
+  if(gb){
+    var ts=(STATE&&STATE.targets)||[];
+    var gs={}; ts.forEach(function(t){var g=String(t.group||'').trim()||'未分组';(gs[g]=gs[g]||[]).push(t)});
+    var names=Object.keys(gs).sort();
+    if(DOC_GTAB==='joined'){
+      gb.innerHTML='<div class="empty">PushHub 暂无「加入他人群组」机制；你创建的群组显示在「创建的群组」页签。</div>';
+    }else if(!names.length){
+      gb.innerHTML='<div class="empty">暂无群组。给推送目标设置「分组 / 标签」后即可按组定向推送。</div>';
+    }else{
+      var per=10, pages=Math.max(1,Math.ceil(names.length/per));
+      if(DOC_PAGE>pages) DOC_PAGE=pages;
+      var slice=names.slice((DOC_PAGE-1)*per,DOC_PAGE*per);
+      var rows=slice.map(function(g){
+        var arr=gs[g], chans={}; arr.forEach(function(t){chans[t.type]=1});
+        return [g, encodeURIComponent(g), arr.length+' 个目标 · '+Object.keys(chans).join('/')];
+      });
+      var pager='<div class="pager"><span>共 '+names.length+' 条记录</span><span>'+per+' 行/页</span>';
+      for(var p=1;p<=pages;p++) pager+='<button class="'+(p===DOC_PAGE?'on':'')+'" onclick="docPage('+p+')">'+p+'</button>';
+      pager+='<span>跳至 <input id="doc_jump" type="number" min="1" max="'+pages+'" style="width:56px;min-height:32px"> 页 <button onclick="docJump()">跳转</button></span></div>';
+      gb.innerHTML=docTable(['群组名称','群组编码','备注'],rows)+pager;
+    }
+  }
+  var ap=$('doc_api');
+  if(ap){
+    var pushPath=(STATE&&STATE.pushPath)||'/push/pkXX…';
+    var base=location.origin+pushPath;
+    var lines=[];
+    if(DOC_API==='multi'){
+      lines=['多渠道发送接口：PushHub 通过「推送目标」配置多渠道（企业微信/钉钉/飞书/Telegram/Bark/ntfy/Webhook 等 17 种）。',
+        '一次调用按目标 fan-out，无需为每渠道单独写接口。',
+        'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"多渠道广播"}'+Q];
+    }else if(DOC_API==='mail'){
+      lines=['邮件推送：在「推送目标」里添加 email 类型目标并配置 SMTP 后，即可随广播/分组发送。',
+        'PushHub 不单独提供邮件接口；邮件作为投递渠道之一参与 fan-out。'];
+    }else{
+      if(DOC_METHOD==='GET') lines=['GET 直推（参数走 URL query，需 URL 编码）：',base+'?title=标题&content=内容'];
+      else if(DOC_METHOD==='POST') lines=['POST JSON（推荐）：','curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"你好","targets":["目标ID"],"targetGroups":["分组名"]}'+Q];
+      else lines=[DOC_METHOD+'：PushHub 推送接口仅支持 GET / POST；PUT / DELETE 会返回 404。'];
+    }
+    var params=[
+      ['token / pushKey','是','无','推送地址中的密钥；泄露会导致账号被冒用'],
+      ['title','否','推送通知','消息标题'],
+      ['content','是','无','消息正文（JSON / 表单 / 纯文本均可）'],
+      ['targets','否','全部启用目标','目标 ID 数组；单个 ID = 一对一，多个 = 一对多定向'],
+      ['targetGroups','否','无','分组名数组；按组定向（与 targets 二选一）'],
+      ['group','否','无','GET query 的协作空间分组（与 targetGroups 不同语义）'],
+      ['image','否','无','图片（base64 / multipart 文件）']
+    ];
+    ap.innerHTML='<div class="hint">请求地址：'+h(base)+'（密钥已脱敏，完整地址见「推送地址」面板）</div>'
+      +'<div class="dcode">'+h(lines.join(NL))+'</div>'
+      +'<button class="ghost exbtn" onclick="copyDocCode()">复制示例</button>'
+      +'<div class="doctitle" style="margin-top:12px">请求参数</div>'
+      +docTable(['参数名称','是否必须','默认值','描述'],params);
+  }
+  var tp=$('doc_tpl');
+  if(tp) tp.innerHTML=docTable(['模板名称','描述'],[
+    ['text','纯文本（默认）；换行原样保留'],
+    ['markdown','Markdown 文本；由支持 Markdown 的渠道渲染'],
+    ['html','HTML 文本；由支持 HTML 的渠道渲染'],
+    ['（说明）','PushHub 按原文投递，模板由各渠道自行处理；不提供 pushplus 的 cloudMonitor/jenkins 等专用模板']
+  ]);
+  var cn=$('doc_chn');
+  if(cn){
+    var types=(STATE&&STATE.types)||{};
+    var rows=Object.keys(types).map(function(k){return [k,types[k].label||k,'免费','自建渠道，配置见「推送目标」']});
+    cn.innerHTML=rows.length?docTable(['渠道编码','名称','是否免费','描述'],rows):'<div class="empty">连接后显示渠道枚举</div>';
+  }
+  var cd=$('doc_codes');
+  if(cd) cd.innerHTML=docTable(['返回码','说明'],[
+    ['200','执行成功'],['401','请求未授权（密钥错误或缺失）'],['403','账号被禁用或 IP 未授权'],
+    ['404','接口或目标不存在'],['500','系统异常，请稍后再试'],
+    ['900','请求次数过多，账号使用受限'],['903','无效的推送 token'],['999','服务端验证错误（查看返回内容）']
+  ]);
+}
+function docEye(){var e=$('ck_val');if(e){if(e.type==='password'){e.type='text';e.value=(typeof CK!=='undefined'&&CK)?CK:e.value}else{e.type='password';e.value=ckMask(e.value)}}renderDoc()}
+function docPage(p){DOC_PAGE=p;renderDoc()}
+function docJump(){var e=$('doc_jump');if(e){var p=parseInt(e.value,10);if(p>0){DOC_PAGE=p;renderDoc()}}}
+function copyDocCode(){var pre=document.querySelector('#doc_api .dcode');if(!pre)return;var t=pre.textContent;
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(function(){toast('示例已复制')},function(){fallbackCopy(t)})}else fallbackCopy(t)}
+function docQueryResult(){
+  var box=$('doc_result'); if(!box) return;
+  var ids=String(($('doc_qid').value||'')).split(',').map(function(x){return x.trim()}).filter(Boolean);
+  if(!ids.length){box.textContent='请输入消息流水号';return}
+  var found=[];
+  for(var i=0;i<MSGS.length;i++){
+    var m=MSGS[i]; if(ids.indexOf(String(m.id))<0) continue;
+    var rs=(m.results||[]).map(function(r){return (r.targetId||'?')+'：'+(r.ok?'成功':'失败')+(r.detail?'（'+r.detail+'）':'')});
+    found.push('流水号 '+m.id+' · '+(m.title||'无标题')+NL2+(rs.length?rs.join(NL2):'无投递记录'));
+  }
+  box.textContent=found.length?found.join(NL2+NL2):'未找到对应流水号（仅可查询当前账号消息记录）';
+}
+function renderApiExamples(){
+  var pushPath=(STATE&&STATE.pushPath)||'/push/pkXX…';
+  var base=location.origin+pushPath;
+  var NL=String.fromCharCode(10), Q=String.fromCharCode(39);
+  var ex=['1) GET 直推：', base+'?title=标题&content=内容（URL 编码）', '',
+    '2) 一对一（指定单个目标）：',
+    'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"你好","targets":["目标ID"]}'+Q, '',
+    '3) 一对多（广播全部启用目标）：',
+    'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"广播"}'+Q, '',
+    '4) 按组定向（目标编辑时设置分组）：',
+    'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"组内广播","targetGroups":["分组名"]}'+Q];
+  function mk(boxId){
+    var el=document.getElementById(boxId); if(!el) return;
+    el.innerHTML='<div class="exrow"><b>调用方式示例</b>（密钥已脱敏，完整地址见「推送地址」面板）'
+      +'<button class="ghost exbtn" onclick="copyExample(this)">复制示例</button></div>'
+      +'<pre class="excode">'+h(ex.join(NL))+'</pre>'
+      +'<div class="exnote">差异：不带 targets/targetGroups = 全部启用目标（一对多广播）；targets=[单个ID] = 一对一；targets=[多个] 或 targetGroups=[分组] = 一对多定向。</div>';
+  }
+  mk('m_apiex'); mk('s1_apiex');
+}
+function copyExample(btn){
+  var box=btn.closest('.apiex'); var pre=box?box.querySelector('.excode'):null;
+  var txt=pre?pre.textContent:'';
+  navigator.clipboard.writeText(txt).then(function(){toast('示例已复制')},function(){toast('复制失败，请手动选择')});
 }
 async function resendMsg(id){try{
   var r=await mapiMsg(EP_RESEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});
@@ -2206,7 +2478,17 @@ async function handlePush(env, request, url) {
     targets = (await loadUserConfig(env, u.id)).targets || [];
   }
   const msg = await parseIncoming(request);
-  const results = await fanOutAccount(env, u, msg, url.origin, targets.filter((t) => t.enabled !== false));
+  let enabled = targets.filter((t) => t.enabled !== false);
+  {
+    const q = url.searchParams;
+    let wantIds = Array.isArray(msg.targets) ? msg.targets.map(String)
+      : (q.get('target') ? [q.get('target')] : (q.get('targets') ? q.get('targets').split(',') : []));
+    let wantGroups = Array.isArray(msg.targetGroups) ? msg.targetGroups.map(String)
+      : (q.get('target_group') ? [q.get('target_group')] : (q.get('target_groups') ? q.get('target_groups').split(',') : []));
+    if (wantIds.length) { const w = {}; wantIds.forEach((x) => { w[x] = 1; }); enabled = enabled.filter((t) => w[t.id]); }
+    else if (wantGroups.length) { const w = {}; wantGroups.forEach((x) => { w[String(x)] = 1; }); enabled = enabled.filter((t) => w[String(t.group || '')]); }
+  }
+  const results = await fanOutAccount(env, u, msg, url.origin, enabled);
   await appendMsg(env, u.id, { id: 'm' + Date.now().toString(36) + randHex(3), ts: Date.now(), kind: 'msg', title: clip(msg.title || DEFAULT_TITLE, 200), content: clip(msg.content || msg.body || msg.text || '', 3000), results: results.slice(0, 30) });
   return json({ ok: true, results });
 }
@@ -2217,7 +2499,7 @@ async function handle(request, env) {
   try {
     if (url.pathname === '/health') {
       const idx = (await kvGet(env, 'useridx')) || [];
-      return json({ ok: true, service: 'pushhub', version: '2.5.4-uipolish.2', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
+      return json({ ok: true, service: 'pushhub', version: '2.5.6-pushplus-ref', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
     }
     if (url.pathname === '/' || url.pathname === '/app' || url.pathname === '/app/') return text(APP_HTML, 200, { 'Content-Type': 'text/html; charset=utf-8' });
     if (url.pathname === '/login') return Response.redirect(url.origin + '/app', 302);
@@ -2583,7 +2865,23 @@ main{max-width:640px;padding:14px}
 .mgrid{display:none;padding:4px 0 14px}
 .mrow.open + .mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tile{display:flex;align-items:center;gap:9px;background:#F3F6FC;border:1px solid #E3E8F0;border-radius:12px;padding:12px 14px;font-size:14px;min-height:44px;cursor:pointer;color:var(--fg)}
-html{scroll-padding-top:88px;-webkit-text-size-adjust:100%}.tile:active{background:#E8EEFA}.ptile:active,.mrow:active{background:#F3F6FC}.tile:active{background:#DCE5F6}.tile,.ptile,.mrow,.hbtn,button,.diag{transition:background-color .15s ease,color .15s ease,transform .06s ease}.hbtn:active{transform:scale(.97)}button:active{transform:scale(.98)}.panel{animation:phIn .18s ease}@keyframes phIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+html{scroll-padding-top:88px;-webkit-text-size-adjust:100%}.tile:active{background:#E8EEFA}
+.ptabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.ptab{min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:18px;background:#fff;color:var(--muted);font-size:13px;cursor:pointer}
+.ptab.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.doctitle{font-weight:600;font-size:15px;margin-bottom:8px;color:var(--fg)}
+.docbox{font-size:13px;line-height:1.6;color:var(--fg);overflow-x:auto}
+.warnbar{margin-top:10px;padding:8px 10px;border-radius:8px;background:#FFF4E5;color:#8A4B00;font-size:12px;line-height:1.5}
+.dtable{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
+.dtable th{background:var(--accent);color:#fff;text-align:left;padding:8px 10px;white-space:nowrap}
+.dtable td{border-bottom:1px solid var(--line);padding:8px 10px;vertical-align:top;word-break:break-word}
+.dtable tr:nth-child(even) td{background:#F7F9FD}
+.dcode{background:#1E2430;color:#E6EDF7;border-radius:8px;padding:12px;font-family:monospace;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;margin:8px 0}
+.readonly{background:#F5F7FB;border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px;font-size:12px;white-space:pre-wrap;word-break:break-word}
+.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+.pager button{min-height:32px;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--accent);cursor:pointer}
+.pager button.on{background:var(--accent);color:#fff}
+.apiex{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#F8FAFF}.apiex .exrow{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg)}.exbtn{margin-left:auto}.excode{margin:8px 0 6px;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;line-height:1.5;color:var(--fg);background:transparent}.exnote{font-size:12px;color:var(--muted);line-height:1.5}.tgtbox{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:8px}.tgchk{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--fg);min-height:28px}.ptile:active,.mrow:active{background:#F3F6FC}.tile:active{background:#DCE5F6}.tile,.ptile,.mrow,.hbtn,button,.diag{transition:background-color .15s ease,color .15s ease,transform .06s ease}.hbtn:active{transform:scale(.97)}button:active{transform:scale(.98)}.panel{animation:phIn .18s ease}@keyframes phIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .tile .dot{width:6px;height:6px;border-radius:50%;background:#4A6CF7;flex:none}
 .pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px 8px;padding:18px 6px}
 .ptile{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;cursor:pointer;color:var(--fg)}
@@ -2612,7 +2910,7 @@ section.panel{display:none}
     <button class="ghost" onclick="hideBanner()">知道了</button>
   </div>
 
-  <div class="hero"><div class="hero-top"><div class="avatar" id="heroAvatar">K</div><div class="hero-info"><div class="hero-name" id="heroName">兼容密钥控制台</div><div class="hero-sub" id="heroStats">未连接</div></div></div><div class="hero-btns"><button class="hbtn ghosted" onclick="navSend()">发送推送</button><button class="hbtn solid" onclick="v1Logout()">断开连接</button></div></div><div class="mlabel">主菜单</div><div class="menucard"><div class="mrow open" onclick="toggleMenu(this)"><svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7"/></svg><span class="mt">发送消息</span><span class="chev">▾</span></div><div class="mgrid"><div class="tile" onclick="navSend()"><span class="dot"></span>发送推送</div><div class="tile" onclick="navMsgs()"><span class="dot"></span>消息列表</div><div class="tile" onclick="doToday()"><span class="dot"></span>AI 总结（今日）</div><div class="tile" onclick="openSec('sec-targets');testAll()"><span class="dot"></span>全部测试</div><div class="tile" onclick="navApi()"><span class="dot"></span>推送地址</div></div></div><div class="mlabel">个人中心</div><div class="menucard"><div class="pgrid"><div class="ptile" onclick="navTargets()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg><span>推送目标</span></div><div class="ptile" onclick="openSec('sec-logs')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>投递日志</span></div><div class="ptile" onclick="navSettings()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg><span>推送设置</span></div></div></div><button class="logoutbtn" onclick="v1Logout()">退出登录</button>
+  <div class="hero"><div class="hero-top"><div class="avatar" id="heroAvatar">K</div><div class="hero-info"><div class="hero-name" id="heroName">兼容密钥控制台</div><div class="hero-sub" id="heroStats">未连接</div></div></div><div class="hero-btns"><button class="hbtn ghosted" onclick="navSend()">发送推送</button><button class="hbtn solid" onclick="v1Logout()">断开连接</button></div></div><div class="mlabel">主菜单</div><div class="menucard"><div class="mrow open" onclick="toggleMenu(this)"><svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7"/></svg><span class="mt">发送消息</span><span class="chev">▾</span></div><div class="mgrid"><div class="tile" onclick="openSec('sec-send1','s1_title')"><span class="dot"></span>一对一消息</div><div class="tile" onclick="navSend()"><span class="dot"></span>一对多消息</div><div class="tile" onclick="navMsgs()"><span class="dot"></span>消息列表</div><div class="tile" onclick="doToday()"><span class="dot"></span>AI 总结（今日）</div><div class="tile" onclick="openSec('sec-targets');testAll()"><span class="dot"></span>全部测试</div><div class="tile" onclick="navApi()"><span class="dot"></span>推送地址</div><div class="tile" onclick="navAccount()"><span class="dot"></span>账号与密钥</div><div class="tile" onclick="openSec('sec-doc')"><span class="dot"></span>接口文档</div></div></div><div class="mlabel">个人中心</div><div class="menucard"><div class="pgrid"><div class="ptile" onclick="navTargets()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg><span>推送目标</span></div><div class="ptile" onclick="openSec('sec-logs')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>投递日志</span></div><div class="ptile" onclick="navSettings()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg><span>推送设置</span></div></div></div><button class="logoutbtn" onclick="v1Logout()">退出登录</button>
 
   <section id="sec-api" class="panel endpoint card entrance" aria-labelledby="epCap">
     <div class="cap" id="epCap">推送接口 · 把这个地址填进任何支持 Webhook 的服务</div>
@@ -2621,6 +2919,55 @@ section.panel{display:none}
       <button class="primary" id="copyBtn" onclick="copyUrl()">复制</button>
     </div>
     <div class="hint">自适应 JSON / multipart / 表单 / 纯文本 / GET 参数，发送端一般不用改任何东西。Uptime Kuma、Grafana、青龙面板、CI 通知、三月七小助手、你自己的脚本都可以直接用。</div>
+  </section>
+
+  <section id="sec-doc" class="panel">
+    <h2>接口文档 <span class="count">按 pushplus 一对多消息页结构整理</span></h2>
+    <div class="card">
+      <div class="doctitle">用户 Token <span class="count">兼容密钥 · 泄露会导致账号被冒用来发送消息</span></div>
+      <div id="doc_token" class="docbox"></div>
+      <div class="warnbar">⚠ 泄露 token 会导致账号被冒用来发送消息！请勿把完整密钥发给他人或提交到公开仓库。</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">消息 Token <span class="count">推送地址 · 用户 token 与消息 token 均可用于发送消息</span></div>
+      <div id="doc_msgtoken" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">群组管理 <span class="count">目标分组 / 标签</span></div>
+      <div class="ptabs"><button class="ptab on" data-gtab="mine" onclick="docGroupTab('mine')">创建的群组</button><button class="ptab" data-gtab="joined" onclick="docGroupTab('joined')">加入的群组</button></div>
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="navTargets()">新增群组</button><button class="ghost" onclick="renderDoc()">刷新列表</button></div>
+      <div id="doc_groups" class="docbox"></div>
+      <div class="warnbar">⚠ 群组仅对「按组定向」发送生效；未分组的目标仍会收到广播消息。</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">试一试 <span class="count">一对一 / 一对多发送</span></div>
+      <div class="docbox">在上方「一对一消息」「一对多消息」面板填写并发送；消息示例可从内容框旁的下拉选择，发送前可点「预览消息」确认。</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">发送结果查询 <span class="count">按消息流水号查投递结果</span></div>
+      <label for="doc_qid">消息流水号（多个用逗号隔开）</label>
+      <input id="doc_qid" placeholder="请输入消息流水号，多个用逗号隔开">
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="docQueryResult()">查询结果</button></div>
+      <div id="doc_result" class="readonly" style="margin-top:10px">暂无查询结果</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">调用方式 <span class="count">更多使用方式见下方参数表与枚举</span></div>
+      <div class="ptabs"><button class="ptab on" data-apitab="send" onclick="docApiTab('send')">发消息接口</button><button class="ptab" data-apitab="multi" onclick="docApiTab('multi')">多渠道发送接口</button><button class="ptab" data-apitab="mail" onclick="docApiTab('mail')">邮件推送</button></div>
+      <div class="ptabs" style="margin-top:8px"><button class="ptab on" data-method="GET" onclick="docMethod('GET')">GET</button><button class="ptab" data-method="POST" onclick="docMethod('POST')">POST</button><button class="ptab" data-method="PUT" onclick="docMethod('PUT')">PUT</button><button class="ptab" data-method="DELETE" onclick="docMethod('DELETE')">DELETE</button></div>
+      <div id="doc_api" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">模板枚举 <span class="count">消息格式</span></div>
+      <div id="doc_tpl" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">发送渠道枚举 <span class="count">PushHub 已接入渠道</span></div>
+      <div id="doc_chn" class="docbox"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="doctitle">返回码说明 <span class="count">PushHub 接口返回码</span></div>
+      <div id="doc_codes" class="docbox"></div>
+    </div>
   </section>
 
   <section id="sec-targets" class="panel">
@@ -2657,10 +3004,22 @@ section.panel{display:none}
     </details>
   </section>
 
+  <section id="sec-send1" class="panel">
+    <h2>一对一消息 <span class="count">发送给单个目标</span></h2>
+    <div class="card">
+      <select id="s1_target" style="width:100%"></select>
+      <input id="s1_title" placeholder="标题（可留空，默认「推送通知」）" style="margin-top:8px">
+      <textarea id="s1_content" rows="3" placeholder="内容（必填）" style="margin-top:8px"></textarea>
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="sendOne()">发送给该目标</button></div>
+      <div id="s1_apiex" class="apiex"></div>
+    </div>
+  </section>
   <section id="sec-msgs" class="panel">
     <h2>消息 <span id="msgcnt" class="count"></span></h2>
     <div class="card">
-      <input id="m_title" placeholder="标题（可留空，默认「推送通知」）">
+      <select id="m_group" onchange="renderSendTargets()" style="width:auto;min-width:130px"><option value="">全部分组（广播）</option></select>
+      <div id="m_targets" class="tgtbox"></div>
+      <input id="m_title" placeholder="标题（可留空，默认「推送通知」）" style="margin-top:8px">
       <textarea id="m_content" rows="3" placeholder="内容（必填）" style="margin-top:8px"></textarea>
       <div class="row" style="margin-top:10px">
         <button class="primary" onclick="sendMsg()">发送推送</button>
@@ -2670,6 +3029,7 @@ section.panel{display:none}
         <select id="m_filter" onchange="renderMsgs()" style="width:auto;min-width:110px"><option value="all">全部状态</option><option value="ok">全部成功</option><option value="fail">有失败</option></select>
         <input id="m_search" placeholder="搜索标题/内容" style="flex:1;min-width:150px" oninput="renderMsgs()">
       </div>
+      <div id="m_apiex" class="apiex"></div>
       <div id="m_sum" class="msg" style="display:none;white-space:pre-wrap"></div>
       <div id="msgs" style="margin-top:12px"></div>
     </div>
@@ -2692,7 +3052,8 @@ section.panel{display:none}
   <form id="dlgForm" novalidate>
     <div class="dlg-b">
       <div class="fgrid two">
-        <div><label for="f_name">名称</label><input id="f_name" placeholder="例如：我的企微群"></div>
+        <div><label for="f_name">名称</label><input id="f_name" placeholder="例如：我的企微群">
+        <input id="f_group" placeholder="分组/标签（可选，如：家人、工作）"></div>
         <div><label for="f_type">类型</label><select id="f_type" onchange="renderFields()"></select></div>
         <div><label for="f_enabled">状态</label><select id="f_enabled"><option value="1">启用</option><option value="0">停用</option></select></div>
       </div>
@@ -2739,6 +3100,7 @@ async function boot(){
     fillSettings();
     renderTargets(); renderLogs(STATE.logs);
     renderHero();
+    renderDoc();
     setMsg('已连接 · '+STATE.targets.length+' 个目标','ok');
     toast('配置已载入');
   }catch(e){
@@ -2801,6 +3163,7 @@ function targetClass(t){
   return '';
 }
 function renderTargets(){
+  fillSendUI();
   var box=$('targets'), ts=(STATE&&STATE.targets)||[];
   var on=ts.filter(function(t){return t.enabled!==false}).length;
   $('cnt').textContent=ts.length?ts.length+' 个 · 启用 '+on+' 个':'';
@@ -2811,7 +3174,7 @@ function renderTargets(){
     return '<div class="t '+targetClass(t)+'" data-id="'+h(t.id)+'">'
       +'<span class="led" aria-hidden="true"></span>'
       +'<div class="body"><div class="name">'+h(t.name||lab)
-      +'<span class="tag">'+h(lab)+'</span>'
+      +'<span class="tag">'+h(lab)+'</span>'+(t.group?'<span class="tag">'+h(t.group)+'</span>':'')
       +(t.enabled===false?'<span class="tag">已停用</span>':'')
       +'</div>'
       +(keys?'<div class="meta">'+keys+'</div>':'')
@@ -2856,14 +3219,14 @@ function fadvToggle(){
 }
 function openAdd(){
   EDIT=null; $('dlgTitle').textContent='添加目标';
-  $('f_name').value=''; $('f_enabled').value='1'; $('f_err').textContent='';
+  $('f_name').value=''; $('f_group').value=''; $('f_enabled').value='1'; $('f_err').textContent='';
   $('f_adv').checked=false; fadvToggle(); $('f_json').value='';
   renderFields(null); dlg.showModal(); $('f_name').focus();
 }
 function openEdit(id){
   var t=STATE.targets.find(function(x){return x.id===id}); if(!t) return;
   EDIT=t; $('dlgTitle').textContent='编辑目标';
-  $('f_name').value=t.name||''; $('f_type').value=t.type;
+  $('f_name').value=t.name||''; $('f_group').value=t.group||''; $('f_type').value=t.type;
   $('f_enabled').value=t.enabled===false?'0':'1'; $('f_err').textContent='';
   var known=!!STATE.types[t.type];
   $('f_adv').checked=!known; fadvToggle();
@@ -2876,13 +3239,13 @@ function collect(){
   if($('f_adv').checked){
     var p=JSON.parse($('f_json').value.trim()||'{}');
     if(!p||typeof p!=='object'||Array.isArray(p)) throw new Error('配置必须是 JSON 对象');
-    return {name:$('f_name').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:p};
+    return {name:$('f_name').value.trim(),group:$('f_group').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:p};
   }
   var def=STATE.types[type]; if(!def) throw new Error('未知渠道类型，请改用高级模式');
   def.fields.forEach(function(f){
     var el=$('c_'+f.key); if(el && el.value.trim()!=='') cfg[f.key]=el.value.trim();
   });
-  return {name:$('f_name').value.trim(),type:type,
+  return {name:$('f_name').value.trim(),group:$('f_group').value.trim(),type:type,
           enabled:$('f_enabled').value==='1',config:cfg};
 }
 $('dlgForm').addEventListener('submit',function(e){
@@ -3004,12 +3367,197 @@ function mtoggle(id){if(MOPEN[id])delete MOPEN[id];else MOPEN[id]=1;renderMsgs()
 async function sendMsg(){
   var content=($('m_content').value||'').trim();
   if(!content){toast('内容不能为空');return}
+  var sel=pickSendIds();
+  var body={title:($('m_title').value||'').trim(),content:content};
+  var boxes=document.querySelectorAll('.tgid');
+  if(sel.ids.length && sel.ids.length < boxes.length) body.targets=sel.ids;
+  if(sel.groups) body.groups=sel.groups;
   try{
-    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:($('m_title').value||'').trim(),content:content})});
+    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     var j=await r.json().catch(function(){return{}});
     if(j.ok){$('m_title').value='';$('m_content').value='';toast('已发送');loadMsgs()}
     else toast('发送失败：'+(j.error||('HTTP '+r.status)));
   }catch(e){toast('发送失败：'+e.message)}
+}
+function pickSendIds(){
+  var ids=[];var boxes=document.querySelectorAll('.tgid:checked');
+  boxes.forEach(function(x){ids.push(x.value)});
+  var g=$('m_group')?$('m_group').value:'';
+  return {ids:ids,groups:g?[g]:undefined};
+}
+async function sendOne(){
+  var id=$('s1_target')?$('s1_target').value:'', content=($('s1_content').value||'').trim();
+  if(!id){toast('请先选择目标');return}
+  if(!content){toast('内容不能为空');return}
+  try{
+    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:($('s1_title').value||'').trim(),content:content,targets:[id]})});
+    var j=await r.json().catch(function(){return{}});
+    if(j.ok){$('s1_title').value='';$('s1_content').value='';toast('已发送给 1 个目标');loadMsgs()}
+    else toast('发送失败：'+(j.error||('HTTP '+r.status)));
+  }catch(e){toast('发送失败：'+e.message)}
+}
+function fillSendUI(){
+  var ts=(STATE&&STATE.targets||[]).filter(function(t){return t.enabled!==false});
+  var gs={}; ts.forEach(function(t){var g=String(t.group||'').trim(); if(g) gs[g]=1});
+  var s1=$('s1_target');
+  if(s1){var cur=s1.value; s1.innerHTML=ts.map(function(t){var g=t.group?'（'+h(t.group)+'）':'';return '<option value="'+h(t.id)+'">'+h(t.name||t.id)+g+'</option>'}).join('')||'<option value="">（无启用目标）</option>'; if(cur) s1.value=cur;}
+  var sel=$('m_group');
+  if(sel){var cur2=sel.value; var opts='<option value="">全部分组（广播）</option>'+Object.keys(gs).map(function(g){return '<option value="'+h(g)+'">'+h(g)+'</option>'}).join(''); sel.innerHTML=opts; sel.value=(cur2&&gs[cur2])?cur2:'';}
+  renderSendTargets(); renderApiExamples();
+}
+function renderSendTargets(){
+  var box=$('m_targets'); if(!box) return;
+  var g=$('m_group')?$('m_group').value:'';
+  var ts=(STATE&&STATE.targets||[]).filter(function(t){return t.enabled!==false&&(!g||String(t.group||'')===g)});
+  box.innerHTML=ts.length?ts.map(function(t){return '<label class="tgchk"><input type="checkbox" class="tgid" value="'+h(t.id)+'" checked> '+h(t.name||t.id)+(t.group?' <span class="tag">'+h(t.group)+'</span>':'')+'</label>'}).join(''):'<span class="empty">该分组暂无启用目标</span>';
+}
+
+var DOC_GTAB='mine', DOC_API='send', DOC_METHOD='GET', DOC_PAGE=1;
+var NL2=String.fromCharCode(10);
+function docGroupTab(t){DOC_GTAB=t;DOC_PAGE=1;renderDoc()}
+function docApiTab(t){DOC_API=t;renderDoc()}
+function docMethod(m){DOC_METHOD=m;renderDoc()}
+function docMask(v){var x=String(v||'');return x.length>10?x.slice(0,4)+'******'+x.slice(-4):(x?x.slice(0,2)+'**':'（未获取）')}
+function docTable(cols,rows){
+  var NL=String.fromCharCode(10);
+  var head='<table class="dtable"><thead><tr>'+cols.map(function(c){return '<th>'+h(c)+'</th>'}).join('')+'</tr></thead><tbody>';
+  var body=rows.map(function(r){return '<tr>'+r.map(function(c){return '<td>'+h(String(c))+'</td>'}).join('')+'</tr>'}).join(NL);
+  return head+body+'</tbody></table>';
+}
+function renderDoc(){
+  var NL=String.fromCharCode(10), Q=String.fromCharCode(39);
+  var tok=$('doc_token'); if(!tok) return;
+  var full=(typeof CK!=='undefined'&&CK)?CK:'';
+  var tb='<div class="row" style="align-items:center;gap:8px"><span class="mono">'+h(docMask(full))+'</span>';
+  if(full) tb+='<button class="ghost" onclick="docEye()">显示/隐藏</button>';
+  if(typeof ckCopy==='function') tb+='<button class="ghost" onclick="ckCopy()">一键复制</button>';
+  if(typeof ckRotate==='function') tb+='<button class="ghost" onclick="ckRotate()">更换 token</button>';
+  tok.innerHTML=tb+'</div>';
+  var mt=$('doc_msgtoken');
+  if(mt){
+    var path=(STATE&&STATE.pushPath)||'/push/pkXX…';
+    var base=location.origin+path;
+    mt.innerHTML='<div class="mono">'+h(base)+'</div><div class="row" style="margin-top:8px">'
+      +'<button class="primary" onclick="copyUrl()">一键复制</button>'
+      +(typeof regenKey==='function'?'<button class="ghost" onclick="regenKey()">刷新 / 重新生成</button>':'')+'</div>'
+      +'<div class="hint">消息 token 和用户 token 均可用于发送消息；重新生成后旧地址立即失效。</div>';
+  }
+  var gb=$('doc_groups');
+  if(gb){
+    var ts=(STATE&&STATE.targets)||[];
+    var gs={}; ts.forEach(function(t){var g=String(t.group||'').trim()||'未分组';(gs[g]=gs[g]||[]).push(t)});
+    var names=Object.keys(gs).sort();
+    if(DOC_GTAB==='joined'){
+      gb.innerHTML='<div class="empty">PushHub 暂无「加入他人群组」机制；你创建的群组显示在「创建的群组」页签。</div>';
+    }else if(!names.length){
+      gb.innerHTML='<div class="empty">暂无群组。给推送目标设置「分组 / 标签」后即可按组定向推送。</div>';
+    }else{
+      var per=10, pages=Math.max(1,Math.ceil(names.length/per));
+      if(DOC_PAGE>pages) DOC_PAGE=pages;
+      var slice=names.slice((DOC_PAGE-1)*per,DOC_PAGE*per);
+      var rows=slice.map(function(g){
+        var arr=gs[g], chans={}; arr.forEach(function(t){chans[t.type]=1});
+        return [g, encodeURIComponent(g), arr.length+' 个目标 · '+Object.keys(chans).join('/')];
+      });
+      var pager='<div class="pager"><span>共 '+names.length+' 条记录</span><span>'+per+' 行/页</span>';
+      for(var p=1;p<=pages;p++) pager+='<button class="'+(p===DOC_PAGE?'on':'')+'" onclick="docPage('+p+')">'+p+'</button>';
+      pager+='<span>跳至 <input id="doc_jump" type="number" min="1" max="'+pages+'" style="width:56px;min-height:32px"> 页 <button onclick="docJump()">跳转</button></span></div>';
+      gb.innerHTML=docTable(['群组名称','群组编码','备注'],rows)+pager;
+    }
+  }
+  var ap=$('doc_api');
+  if(ap){
+    var pushPath=(STATE&&STATE.pushPath)||'/push/pkXX…';
+    var base=location.origin+pushPath;
+    var lines=[];
+    if(DOC_API==='multi'){
+      lines=['多渠道发送接口：PushHub 通过「推送目标」配置多渠道（企业微信/钉钉/飞书/Telegram/Bark/ntfy/Webhook 等 17 种）。',
+        '一次调用按目标 fan-out，无需为每渠道单独写接口。',
+        'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"多渠道广播"}'+Q];
+    }else if(DOC_API==='mail'){
+      lines=['邮件推送：在「推送目标」里添加 email 类型目标并配置 SMTP 后，即可随广播/分组发送。',
+        'PushHub 不单独提供邮件接口；邮件作为投递渠道之一参与 fan-out。'];
+    }else{
+      if(DOC_METHOD==='GET') lines=['GET 直推（参数走 URL query，需 URL 编码）：',base+'?title=标题&content=内容'];
+      else if(DOC_METHOD==='POST') lines=['POST JSON（推荐）：','curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"你好","targets":["目标ID"],"targetGroups":["分组名"]}'+Q];
+      else lines=[DOC_METHOD+'：PushHub 推送接口仅支持 GET / POST；PUT / DELETE 会返回 404。'];
+    }
+    var params=[
+      ['token / pushKey','是','无','推送地址中的密钥；泄露会导致账号被冒用'],
+      ['title','否','推送通知','消息标题'],
+      ['content','是','无','消息正文（JSON / 表单 / 纯文本均可）'],
+      ['targets','否','全部启用目标','目标 ID 数组；单个 ID = 一对一，多个 = 一对多定向'],
+      ['targetGroups','否','无','分组名数组；按组定向（与 targets 二选一）'],
+      ['group','否','无','GET query 的协作空间分组（与 targetGroups 不同语义）'],
+      ['image','否','无','图片（base64 / multipart 文件）']
+    ];
+    ap.innerHTML='<div class="hint">请求地址：'+h(base)+'（密钥已脱敏，完整地址见「推送地址」面板）</div>'
+      +'<div class="dcode">'+h(lines.join(NL))+'</div>'
+      +'<button class="ghost exbtn" onclick="copyDocCode()">复制示例</button>'
+      +'<div class="doctitle" style="margin-top:12px">请求参数</div>'
+      +docTable(['参数名称','是否必须','默认值','描述'],params);
+  }
+  var tp=$('doc_tpl');
+  if(tp) tp.innerHTML=docTable(['模板名称','描述'],[
+    ['text','纯文本（默认）；换行原样保留'],
+    ['markdown','Markdown 文本；由支持 Markdown 的渠道渲染'],
+    ['html','HTML 文本；由支持 HTML 的渠道渲染'],
+    ['（说明）','PushHub 按原文投递，模板由各渠道自行处理；不提供 pushplus 的 cloudMonitor/jenkins 等专用模板']
+  ]);
+  var cn=$('doc_chn');
+  if(cn){
+    var types=(STATE&&STATE.types)||{};
+    var rows=Object.keys(types).map(function(k){return [k,types[k].label||k,'免费','自建渠道，配置见「推送目标」']});
+    cn.innerHTML=rows.length?docTable(['渠道编码','名称','是否免费','描述'],rows):'<div class="empty">连接后显示渠道枚举</div>';
+  }
+  var cd=$('doc_codes');
+  if(cd) cd.innerHTML=docTable(['返回码','说明'],[
+    ['200','执行成功'],['401','请求未授权（密钥错误或缺失）'],['403','账号被禁用或 IP 未授权'],
+    ['404','接口或目标不存在'],['500','系统异常，请稍后再试'],
+    ['900','请求次数过多，账号使用受限'],['903','无效的推送 token'],['999','服务端验证错误（查看返回内容）']
+  ]);
+}
+function docEye(){var e=$('ck_val');if(e){if(e.type==='password'){e.type='text';e.value=(typeof CK!=='undefined'&&CK)?CK:e.value}else{e.type='password';e.value=ckMask(e.value)}}renderDoc()}
+function docPage(p){DOC_PAGE=p;renderDoc()}
+function docJump(){var e=$('doc_jump');if(e){var p=parseInt(e.value,10);if(p>0){DOC_PAGE=p;renderDoc()}}}
+function copyDocCode(){var pre=document.querySelector('#doc_api .dcode');if(!pre)return;var t=pre.textContent;
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(function(){toast('示例已复制')},function(){fallbackCopy(t)})}else fallbackCopy(t)}
+function docQueryResult(){
+  var box=$('doc_result'); if(!box) return;
+  var ids=String(($('doc_qid').value||'')).split(',').map(function(x){return x.trim()}).filter(Boolean);
+  if(!ids.length){box.textContent='请输入消息流水号';return}
+  var found=[];
+  for(var i=0;i<MSGS.length;i++){
+    var m=MSGS[i]; if(ids.indexOf(String(m.id))<0) continue;
+    var rs=(m.results||[]).map(function(r){return (r.targetId||'?')+'：'+(r.ok?'成功':'失败')+(r.detail?'（'+r.detail+'）':'')});
+    found.push('流水号 '+m.id+' · '+(m.title||'无标题')+NL2+(rs.length?rs.join(NL2):'无投递记录'));
+  }
+  box.textContent=found.length?found.join(NL2+NL2):'未找到对应流水号（仅可查询当前账号消息记录）';
+}
+function renderApiExamples(){
+  var pushPath=(STATE&&STATE.pushPath)||'/push/pkXX…';
+  var base=location.origin+pushPath;
+  var NL=String.fromCharCode(10), Q=String.fromCharCode(39);
+  var ex=['1) GET 直推：', base+'?title=标题&content=内容（URL 编码）', '',
+    '2) 一对一（指定单个目标）：',
+    'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"你好","targets":["目标ID"]}'+Q, '',
+    '3) 一对多（广播全部启用目标）：',
+    'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"广播"}'+Q, '',
+    '4) 按组定向（目标编辑时设置分组）：',
+    'curl -X POST '+base+' -H "Content-Type: application/json" -d '+Q+'{"title":"通知","content":"组内广播","targetGroups":["分组名"]}'+Q];
+  function mk(boxId){
+    var el=document.getElementById(boxId); if(!el) return;
+    el.innerHTML='<div class="exrow"><b>调用方式示例</b>（密钥已脱敏，完整地址见「推送地址」面板）'
+      +'<button class="ghost exbtn" onclick="copyExample(this)">复制示例</button></div>'
+      +'<pre class="excode">'+h(ex.join(NL))+'</pre>'
+      +'<div class="exnote">差异：不带 targets/targetGroups = 全部启用目标（一对多广播）；targets=[单个ID] = 一对一；targets=[多个] 或 targetGroups=[分组] = 一对多定向。</div>';
+  }
+  mk('m_apiex'); mk('s1_apiex');
+}
+function copyExample(btn){
+  var box=btn.closest('.apiex'); var pre=box?box.querySelector('.excode'):null;
+  var txt=pre?pre.textContent:'';
+  navigator.clipboard.writeText(txt).then(function(){toast('示例已复制')},function(){toast('复制失败，请手动选择')});
 }
 async function resendMsg(id){try{
   var r=await mapiMsg(EP_RESEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});
