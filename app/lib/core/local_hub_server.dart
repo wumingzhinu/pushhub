@@ -22,17 +22,24 @@ class DartLocalHubServer {
 
   static Future<LocalHubState> start({
     required int port,
+    required String host,
     required String dbDir,
     required String adminToken,
     required String adminPassword,
   }) async {
     await stop();
     _token = adminToken;
+    InternetAddress bindAddr;
+    try {
+      bindAddr = InternetAddress(host);
+    } catch (_) {
+      throw SocketException('无效监听地址: $host');
+    }
     HttpServer? srv;
     var tryPort = port;
     for (var i = 0; i <= 50; i++) {
       try {
-        srv = await HttpServer.bind(InternetAddress.loopbackIPv4, tryPort);
+        srv = await HttpServer.bind(bindAddr, tryPort);
         break;
       } on SocketException {
         if (port == 0 || i == 50) rethrow;
@@ -44,7 +51,7 @@ class DartLocalHubServer {
     return LocalHubState(
       running: true,
       port: _srv!.port,
-      address: 'http://127.0.0.1:${_srv!.port}',
+      address: 'http://$host:${_srv!.port}',
       adminToken: adminToken,
       adminPassword: adminPassword,
       dbDir: dbDir,

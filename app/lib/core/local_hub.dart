@@ -15,6 +15,42 @@ import 'local_hub_state.dart';
 
 class LocalHub {
   static const _kInfo = 'pushhub.localhub.info';
+  static const _kPort = 'pushhub.localhub.port';
+  static const _kHost = 'pushhub.localhub.host';
+
+  /// 监听配置：端口（0=自动）与绑定地址（127.0.0.1 / 0.0.0.0 / 局域网 IP）。持久化。
+  static Future<int> loadPort() async => (await _sp).getInt(_kPort) ?? 8787;
+  static Future<String> loadHost() async => (await _sp).getString(_kHost) ?? '127.0.0.1';
+  static Future<void> saveConfig({required int port, required String host}) async {
+    final sp = await _sp;
+    await sp.setInt(_kPort, port);
+    await sp.setString(_kHost, host);
+    AppLog.info(AppLogCat.hub, '本地中心监听配置已保存：$host:$port');
+  }
+
+  /// 第一个非回环 IPv4（局域网地址），用于 0.0.0.0 监听时的展示地址。
+  static Future<String?> lanIPv4() async {
+    try {
+      final ifs = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      for (final i in ifs) {
+        for (final a in i.addresses) {
+          if (!a.isLoopback) return a.address;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// 0.0.0.0 监听时把展示/推送地址替换为实际局域网 IP（raw 形如 http://host:port）。
+  static Future<String> _displayAddress(String raw, String host) async {
+    if (host == '0.0.0.0') {
+      final m = RegExp(r':(\d+)$').firstMatch(raw);
+      final port = m != null ? int.tryParse(m.group(1)!) ?? 0 : 0;
+      final lan = await lanIPv4();
+      if (lan != null && port > 0) return 'http://$lan:$port';
+    }
+    return raw;
+  }
   static LocalHubState? _running;
   static LocalHubState? get state => _running;
   static bool get running => _running?.running == true;
@@ -51,15 +87,17 @@ class LocalHub {
   }
 
   /// 启动（或复用已运行的）本地中心。凭据持久化，重启进程后可复用同一本地账号。
-  static Future<LocalHubState> ensureStarted({int port = 8787, bool forceRestart = false}) async {
+  static Future<LocalHubState> ensureStarted({int? port, String? host, bool forceRestart = false}) async {
     if (_running != null && !forceRestart) return _running!;
     if (forceRestart) await stop();
-    AppLog.info(AppLogCat.hub, '正在启动本地中心（FFI=${RelayFfi.available && RelayFfi.hubAvailable ? '可用' : '不可用'}，端口 $port${forceRestart ? '，强制重启' : ''}）');
+    port ??= await loadPort();
+    host ??= await loadHost();
+    AppLog.info(AppLogCat.hub, '正在启动本地中心（FFI=${RelayFfi.available && RelayFfi.hubAvailable ? '可用' : '不可用'}，监听 $host:$port${forceRestart ? '，强制重启' : ''}）');
     final info = await loadInfo();
     final password = info?.adminPassword ?? _randToken();
     final token = info?.adminToken ?? _randToken();
     final dbDirPath = await dbDir();
-    final cfg = jsonEncode({'port': port, 'db_dir': dbDirPath, 'admin_password': password, 'admin_token': token});
+    final cfg = jsonEncode({'port': port, 'host': host, 'db_dir': dbDirPath, 'admin_password': password, 'admin_token': token});
 
     RelayFfi.tryLoad();
     if (RelayFfi.available && RelayFfi.hubAvailable) {
@@ -70,10 +108,11 @@ class LocalHub {
         r = RelayFfi.hubStart(cfg);
       }
       if (r['ok'] == true) {
+        final addr = await _displayAddress(r['address']?.toString() ?? 'http://$host:$port', host);
         final st = LocalHubState(
           running: true,
           port: r['port'] is int ? r['port'] as int : int.tryParse('${r['port']}') ?? port,
-          address: r['address']?.toString() ?? 'http://127.0.0.1:$port',
+          address: addr,
           adminToken: r['admin_token']?.toString() ?? token,
           adminPassword: r['admin_password']?.toString() ?? password,
           dbDir: r['db']?.toString() ?? dbDirPath,
@@ -87,8 +126,17 @@ class LocalHub {
       AppLog.warn(AppLogCat.hub, 'FFI 启动失败，降级纯 Dart 服务', detail: '${r['error'] ?? r}');
     }
     // FFI 不可用或启动失败：纯 Dart 降级（内存态，重启即空）
-    final st = await DartLocalHubServer.start(
-      port: port, dbDir: dbDirPath, adminToken: token, adminPassword: password);
+    final raw = await DartLocalHubServer.start(
+      port: port, host: host, dbDir: dbDirPath, adminToken: token, adminPassword: password);
+    final st = LocalHubState(
+      running: raw.running,
+      port: raw.port,
+      address: await _displayAddress(raw.address, host),
+      adminToken: raw.adminToken,
+      adminPassword: raw.adminPassword,
+      dbDir: raw.dbDir,
+      driver: raw.driver,
+    );
     _running = st;
     await _saveInfo(st);
     AppLog.warn(AppLogCat.hub, '纯 Dart 降级服务启动成功：${st.address}（内存态，重启即空）');

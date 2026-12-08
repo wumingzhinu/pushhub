@@ -287,6 +287,9 @@ class _HomeShellState extends State<HomeShell> {
         onHubResetData: () => _hubOp(() async {
           await LocalHub.resetData();
         }, restartAfter: true),
+        onHubSaveConfig: (port, host) => _hubOp(() async {
+          await LocalHub.saveConfig(port: port, host: host);
+        }, restartAfter: true),
       ),
     ];
     return LayoutBuilder(builder: (context, c) {

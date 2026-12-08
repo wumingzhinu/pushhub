@@ -229,7 +229,7 @@ pub extern "C" fn relay_poll_dedup(prev_ids_json: *const c_char, logs_json: *con
 use std::sync::Arc;
 
 /// ---------------- 本地服务中心（独立运行模式） ----------------
-/// 在客户端进程内启动 relay-server（axum + SQLite），仅监听 127.0.0.1，
+/// 在客户端进程内启动 relay-server（axum + SQLite），默认监听 127.0.0.1（cfg.host 可改），
 /// 提供与 CF Worker / 自建形态相同的 API 契约（docs/ARCHITECTURE.md §4）。
 /// 进程内同一时刻最多一个本地中心；重启进程后 Dart 侧凭持久化的
 /// admin_password/admin_token 重新调用 start 即可复用同一本地账号。
@@ -287,7 +287,7 @@ fn hub_bootstrap(db: &relay_server::store::Db, password: &str, token: &str) -> R
 }
 
 /// 启动本地服务中心。cfg JSON：
-/// {"port":8787（0=自动选端口）, "db_dir":"/path/dir", "admin_password":"...", "admin_token":"..."}
+/// {"port":8787（0=自动选端口）, "host":"127.0.0.1"（可 0.0.0.0 / 局域网 IP）, "db_dir":"/path/dir", "admin_password":"...", "admin_token":"..."}
 /// 返回 {"ok":true,"port","address","username","admin_password","admin_token","db","created_admin","driver"}。
 #[no_mangle]
 pub extern "C" fn relay_hub_start(cfg_json: *const c_char) -> *mut c_char {
@@ -299,6 +299,13 @@ pub extern "C" fn relay_hub_start(cfg_json: *const c_char) -> *mut c_char {
     if password.is_empty() || token.is_empty() {
         return jstr(err_json("缺少 admin_password 或 admin_token"));
     }
+    let host = {
+        let raw = obj.get("host").and_then(|v| v.as_str()).unwrap_or("127.0.0.1").to_string();
+        match raw.parse::<std::net::Ipv4Addr>() {
+            Ok(_) => raw,
+            Err(_) => return jstr(err_json(&format!("无效监听地址 {raw}（仅支持 IPv4：127.0.0.1 / 0.0.0.0 / 局域网 IP）"))),
+        }
+    };
 
     let db_dir = {
         let raw = obj.get("db_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -322,13 +329,13 @@ pub extern "C" fn relay_hub_start(cfg_json: *const c_char) -> *mut c_char {
         hub_shutdown_locked(&mut guard); // 已有实例：先停旧的（配置可能变化）
     }
 
-    // 绑定 127.0.0.1；端口被占则顺延（最多 +50），want_port=0 由系统分配。
+    // 按 cfg.host 绑定（默认 127.0.0.1）；端口被占则顺延（最多 +50），want_port=0 由系统分配。
     let mut port = want_port;
     let listener = loop {
-        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        match std::net::TcpListener::bind((host.as_str(), port)) {
             Ok(l) => break l,
             Err(_) if want_port != 0 && port < want_port.saturating_add(50) => port += 1,
-            Err(e) => return jstr(err_json(&format!("绑定本地端口失败: {e}"))),
+            Err(e) => return jstr(err_json(&format!("绑定 {host}:{port} 失败: {e}"))),
         }
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
@@ -353,7 +360,7 @@ pub extern "C" fn relay_hub_start(cfg_json: *const c_char) -> *mut c_char {
         Ok(t) => t,
         Err(e) => return jstr(err_json(&format!("启动本地服务线程失败: {e}"))),
     };
-    let address = format!("http://127.0.0.1:{port}");
+    let address = format!("http://{}:{}", host, port);
     *guard = Some(HubHandle {
         port,
         address: address.clone(),

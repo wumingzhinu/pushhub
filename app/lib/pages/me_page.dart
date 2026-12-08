@@ -26,6 +26,8 @@ class MePage extends StatelessWidget {
   final VoidCallback onHubClearLogs;
   final VoidCallback onHubClearTargets;
   final VoidCallback onHubResetData;
+  /// 保存本地中心监听配置（端口 / 绑定地址）并重启服务。
+  final void Function(int port, String host) onHubSaveConfig;
   const MePage({
     super.key,
     required this.api,
@@ -42,6 +44,7 @@ class MePage extends StatelessWidget {
     required this.onHubClearLogs,
     required this.onHubClearTargets,
     required this.onHubResetData,
+    required this.onHubSaveConfig,
   });
 
   @override
@@ -78,6 +81,7 @@ class MePage extends StatelessWidget {
             onStart: onHubStart, onStop: onHubStop,
             onClearLogs: onHubClearLogs, onClearTargets: onHubClearTargets,
             onResetData: onHubResetData,
+            onSaveConfig: onHubSaveConfig,
           ),
         ] else ...[
           if (hubError != null) ErrorBanner(message: hubError!, onRetry: () => onModeChanged(true)),
@@ -110,7 +114,7 @@ class MePage extends StatelessWidget {
         ListTile(leading: const Icon(Icons.cloud_sync_outlined), title: const Text('配置导入导出'),
           subtitle: const Text('push-relay targets 格式，详见 docs/BUILD.md')),
         const Divider(),
-        Padding(padding: const EdgeInsets.all(8), child: Text('PushHub v2.6.0 · API 契约兼容 push-relay',
+        Padding(padding: const EdgeInsets.all(8), child: Text('PushHub v2.7.0 · API 契约兼容 push-relay',
           style: Theme.of(context).textTheme.labelMedium?.copyWith(color: t.muted))),
       ]),
     );
