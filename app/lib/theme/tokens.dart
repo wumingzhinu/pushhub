@@ -11,12 +11,12 @@ class AppTokens extends ThemeExtension<AppTokens> {
 
   static const dark = AppTokens(
     bg: Color(0xFF0C111B), surface: Color(0xFF131B29), line: Color(0xFF22304A),
-    ink: Color(0xFFE6EAF2), muted: Color(0xFF8B95A7), signal: Color(0xFFF5A524),
+    ink: Color(0xFFE6EAF2), muted: Color(0xFF8B95A7), signal: Color(0xFF3B82F6),
     ok: Color(0xFF34D399), fail: Color(0xFFF87171), idle: Color(0xFF5A6B85), info: Color(0xFF60A5FA),
   );
   static const light = AppTokens(
     bg: Color(0xFFF4F6FA), surface: Color(0xFFFFFFFF), line: Color(0xFFD8DFEA),
-    ink: Color(0xFF17202E), muted: Color(0xFF5D6B80), signal: Color(0xFFC77D08),
+    ink: Color(0xFF17202E), muted: Color(0xFF5D6B80), signal: Color(0xFF1677FF),
     ok: Color(0xFF0F9D6A), fail: Color(0xFFD64545), idle: Color(0xFF9AA7B8), info: Color(0xFF2563EB),
   );
 

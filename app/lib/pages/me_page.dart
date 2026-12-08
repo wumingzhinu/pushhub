@@ -6,6 +6,8 @@ import '../core/local_hub_state.dart';
 import '../ffi/relay_ffi.dart';
 import '../theme/tokens.dart';
 import 'applog_page.dart';
+import 'dashboard_page.dart';
+import 'groups_page.dart';
 import 'local_hub_page.dart';
 
 class MePage extends StatelessWidget {
@@ -87,6 +89,12 @@ class MePage extends StatelessWidget {
           const SizedBox(height: 12),
           ListTile(leading: const Icon(Icons.swap_horiz), title: const Text('切换账号'),
             subtitle: const Text('同一设备可保存多个服务端账号'), onTap: onSwitch),
+          ListTile(leading: const Icon(Icons.dashboard_outlined), title: const Text('推送状态'),
+            subtitle: const Text('推送地址 / 中心概览'), onTap: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => DashboardPage(api: api, account: account)))),
+          ListTile(leading: const Icon(Icons.storefront_outlined), title: const Text('协作空间'),
+            subtitle: const Text('按群组名定向推送'), onTap: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => GroupsPage(api: api, base: account.base)))),
           ListTile(leading: const Icon(Icons.logout), title: const Text('断开连接'), onTap: onLogout),
         ],
         const Divider(),
@@ -102,7 +110,7 @@ class MePage extends StatelessWidget {
         ListTile(leading: const Icon(Icons.cloud_sync_outlined), title: const Text('配置导入导出'),
           subtitle: const Text('push-relay targets 格式，详见 docs/BUILD.md')),
         const Divider(),
-        Padding(padding: const EdgeInsets.all(8), child: Text('PushHub v2.1.0 · API 契约兼容 push-relay',
+        Padding(padding: const EdgeInsets.all(8), child: Text('PushHub v2.6.0 · API 契约兼容 push-relay',
           style: Theme.of(context).textTheme.labelMedium?.copyWith(color: t.muted))),
       ]),
     );

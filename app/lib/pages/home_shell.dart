@@ -9,11 +9,10 @@ import '../core/local_hub_state.dart';
 import '../theme/tokens.dart';
 import 'login_page.dart';
 import 'welcome_page.dart';
-import 'dashboard_page.dart';
 import 'targets_page.dart';
-import 'groups_page.dart';
 import 'logs_page.dart';
 import 'messages_page.dart';
+import 'send_page.dart';
 import 'me_page.dart';
 
 class HomeShell extends StatefulWidget {
@@ -263,10 +262,10 @@ class _HomeShellState extends State<HomeShell> {
 
   Widget _shell(BuildContext context, {required bool isLocal}) {
     final pages = [
-      DashboardPage(api: _api!, account: _account!),
-      TargetsPage(api: _api!),
-      GroupsPage(api: _api!, base: _account!.base),
       MessagesPage(api: _api!),
+      TargetsPage(api: _api!),
+      SendPage(api: _api!),
+      LogsPage(api: _api!),
       MePage(
         api: _api!, account: _account!,
         mode: _mode, hub: _hub, hubError: _hubError, hubBusy: _hubBusy,
@@ -294,10 +293,10 @@ class _HomeShellState extends State<HomeShell> {
       final wide = c.maxWidth >= 840;
       final t = Theme.of(context).extension<AppTokens>()!;
       final dests = const [
-        NavigationDestination(icon: Icon(Icons.podcasts_outlined), selectedIcon: Icon(Icons.podcasts), label: '状态'),
+        NavigationDestination(icon: Icon(Icons.chat_bubble_outline), selectedIcon: Icon(Icons.chat_bubble), label: '消息'),
         NavigationDestination(icon: Icon(Icons.device_hub_outlined), selectedIcon: Icon(Icons.device_hub), label: '目标'),
-        NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: '空间'),
-        NavigationDestination(icon: Icon(Icons.mail_outline_outlined), selectedIcon: Icon(Icons.mail_outline), label: '消息'),
+        NavigationDestination(icon: Icon(Icons.send_outlined), selectedIcon: Icon(Icons.send), label: '发送'),
+        NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: '日志'),
         NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: '我的'),
       ];
       if (wide) {

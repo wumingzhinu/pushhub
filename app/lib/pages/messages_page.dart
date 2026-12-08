@@ -1,5 +1,5 @@
-/// 消息：全部推送记录（标题/内容/时间/投递结果）、搜索筛选、详情、手动重发、
-/// 直接发送推送（标题+内容+可选目标）、AI 智能总结（今日/单条，走 Workers AI）。
+/// 消息：本机消息（近 24 小时）/ 历史消息 双 Tab、搜索筛选、详情、手动重发、
+/// 发送推送（底部弹窗 + 独立发送页）、AI 智能总结（今日/单条，走 Workers AI）。
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -15,17 +15,20 @@ class MessagesPage extends StatefulWidget {
   State<MessagesPage> createState() => _MessagesPageState();
 }
 
-class _MessagesPageState extends State<MessagesPage> {
+class _MessagesPageState extends State<MessagesPage> with SingleTickerProviderStateMixin {
   List<dynamic> _msgs = [];
   List<Map<String, dynamic>> _targets = [];
   String _filter = 'all';
   String _query = '';
   bool _busy = false;
+  bool _showSearch = false;
   Timer? _timer;
+  late final TabController _tab = TabController(length: 2, vsync: this);
 
   @override
   void initState() {
     super.initState();
+    _tab.addListener(() { if (mounted) setState(() {}); });
     _refresh();
     _timer = Timer.periodic(const Duration(seconds: 30), (_) => _load());
   }
@@ -33,6 +36,7 @@ class _MessagesPageState extends State<MessagesPage> {
   @override
   void dispose() {
     _timer?.cancel();
+    _tab.dispose();
     super.dispose();
   }
 
@@ -55,9 +59,18 @@ class _MessagesPageState extends State<MessagesPage> {
     setState(() => _targets = list);
   }
 
-  List<dynamic> get _filtered {
-    final q = _query.trim().toLowerCase();
+  /// 本机消息 = 近 24 小时；历史消息 = 服务端保留的全部记录。
+  List<dynamic> get _recent {
+    final since = DateTime.now().subtract(const Duration(hours: 24)).millisecondsSinceEpoch;
     return _msgs.where((e) {
+      final m = Map<String, dynamic>.from(e as Map);
+      return ((m['ts'] ?? 0) as num).toInt() >= since;
+    }).toList();
+  }
+
+  List<dynamic> _filteredOf(List<dynamic> src) {
+    final q = _query.trim().toLowerCase();
+    return src.where((e) {
       final m = Map<String, dynamic>.from(e as Map);
       if (q.isNotEmpty &&
           !(m['title'] ?? '').toString().toLowerCase().contains(q) &&
@@ -169,6 +182,26 @@ class _MessagesPageState extends State<MessagesPage> {
     }
   }
 
+  Future<void> _clear() async {
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('清空消息'),
+      content: const Text('清空全部消息记录？投递日志不受影响。'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+        TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清空')),
+      ],
+    ));
+    if (ok != true) return;
+    final r = await widget.api.clearMessages();
+    if (!mounted) return;
+    if (r.ok) {
+      _toast('已清空');
+      await _load();
+    } else {
+      _toast('清空失败：${r.error ?? r.status}');
+    }
+  }
+
   void _toast(String s) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
@@ -185,7 +218,7 @@ class _MessagesPageState extends State<MessagesPage> {
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text((m['title'] ?? '(无标题)').toString(), style: Theme.of(ctx).textTheme.titleLarge),
             const SizedBox(height: 6),
-            Text(_fmtTime((m['ts'] ?? 0) as int), style: TextStyle(color: Theme.of(ctx).extension<AppTokens>()!.muted, fontSize: 13)),
+            Text(_fmtTime(((m['ts'] ?? 0) as num).toInt()), style: TextStyle(color: Theme.of(ctx).extension<AppTokens>()!.muted, fontSize: 13)),
             const SizedBox(height: 12),
             Text((m['content'] ?? '').toString()),
             const SizedBox(height: 12),
@@ -222,40 +255,112 @@ class _MessagesPageState extends State<MessagesPage> {
     );
   }
 
+  Widget _listBody(List<dynamic> list) {
+    final t = Theme.of(context).extension<AppTokens>()!;
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: list.isEmpty
+          ? ListView(children: [
+              const SizedBox(height: 120),
+              Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.inbox_outlined, size: 84, color: t.idle),
+                const SizedBox(height: 16),
+                Text('暂无消息', style: TextStyle(fontSize: 16, color: t.muted)),
+                const SizedBox(height: 6),
+                Text('点右上角菜单发送推送，或等外部推送进来',
+                  style: TextStyle(fontSize: 13, color: t.muted), textAlign: TextAlign.center),
+              ])),
+            ])
+          : ListView.builder(
+              padding: const EdgeInsets.only(bottom: 24),
+              itemCount: list.length,
+              itemBuilder: (ctx, i) {
+                final m = Map<String, dynamic>.from(list[i] as Map);
+                final rs = (m['results'] as List?) ?? const [];
+                var okn = 0;
+                for (final r in rs) {
+                  if ((r as Map)['ok'] == true) okn += 1;
+                }
+                final color = rs.isEmpty ? t.muted : (okn == rs.length ? t.ok : t.fail);
+                final status = rs.isEmpty ? '未投递' : '$okn/${rs.length} 成功';
+                return ListTile(
+                  onTap: () => _detail(m),
+                  leading: Icon(rs.isEmpty ? Icons.inbox_outlined : (okn == rs.length ? Icons.check_circle_outline : Icons.error_outline), color: color),
+                  title: Text((m['title'] ?? '(无标题)').toString(), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text('${_fmtTime(((m['ts'] ?? 0) as num).toInt())} · ${(m['content'] ?? '').toString()}',
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                  trailing: Text(status, style: TextStyle(color: color, fontSize: 12)),
+                );
+              },
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).extension<AppTokens>()!;
-    final list = _filtered;
     return Scaffold(
       appBar: AppBar(
-        title: Text('消息', style: Theme.of(context).textTheme.titleMedium),
+        backgroundColor: t.signal, foregroundColor: Colors.white, surfaceTintColor: Colors.transparent,
+        centerTitle: true,
+        title: _showSearch
+            ? TextField(
+                autofocus: true,
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+                cursorColor: Colors.white,
+                decoration: const InputDecoration(
+                  isDense: true, filled: false,
+                  hintText: '搜索标题/内容',
+                  hintStyle: TextStyle(color: Colors.white70),
+                  border: InputBorder.none,
+                ),
+                onChanged: (v) => setState(() => _query = v),
+              )
+            : Text(_tab.index == 0 ? '本机消息' : '历史消息', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+        leading: IconButton(
+          icon: Icon(_showSearch ? Icons.close : Icons.search),
+          tooltip: '搜索',
+          onPressed: () => setState(() { _showSearch = !_showSearch; if (!_showSearch) _query = ''; }),
+        ),
         actions: [
-          IconButton(icon: const Icon(Icons.auto_awesome), tooltip: '今日消息总结',
-              onPressed: _busy ? null : () => _summary('today')),
-          IconButton(icon: const Icon(Icons.receipt_long), tooltip: '投递日志',
-              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LogsPage(api: widget.api)))),
-          IconButton(icon: const Icon(Icons.refresh), tooltip: '刷新', onPressed: _refresh),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.menu),
+            tooltip: '更多操作',
+            onSelected: (v) {
+              if (v == 'send') _send();
+              if (v == 'today') _summary('today');
+              if (v == 'logs') Navigator.push(context, MaterialPageRoute(builder: (_) => LogsPage(api: widget.api)));
+              if (v == 'refresh') _refresh();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'send', child: Text('发送推送')),
+              PopupMenuItem(value: 'today', child: Text('今日 AI 总结')),
+              PopupMenuItem(value: 'logs', child: Text('投递日志')),
+              PopupMenuItem(value: 'refresh', child: Text('刷新')),
+            ],
+          ),
+          IconButton(icon: const Icon(Icons.delete_outline), tooltip: '清空消息', onPressed: _busy ? null : _clear),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _send,
-        icon: const Icon(Icons.send_outlined),
-        label: const Text('发送推送'),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(48),
+          child: Container(
+            color: t.surface,
+            child: TabBar(
+              controller: _tab,
+              labelColor: t.signal,
+              unselectedLabelColor: t.muted,
+              indicatorColor: t.signal,
+              indicatorWeight: 3,
+              tabs: const [Tab(text: '本机消息'), Tab(text: '历史消息')],
+            ),
+          ),
+        ),
       ),
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
           child: Row(children: [
-            Expanded(child: TextField(
-              onChanged: (v) => setState(() => _query = v),
-              decoration: const InputDecoration(isDense: true, hintText: '搜索标题/内容', prefixIcon: Icon(Icons.search)),
-            )),
-          ]),
-        ),
-        SizedBox(
-          height: 44,
-          child: Row(children: [
-            const SizedBox(width: 12),
+            const SizedBox(width: 4),
             ChoiceChip(label: const Text('全部'), selected: _filter == 'all', onSelected: (_) => setState(() => _filter = 'all')),
             const SizedBox(width: 8),
             ChoiceChip(label: const Text('全部成功'), selected: _filter == 'ok', onSelected: (_) => setState(() => _filter = 'ok')),
@@ -263,33 +368,10 @@ class _MessagesPageState extends State<MessagesPage> {
             ChoiceChip(label: const Text('有失败'), selected: _filter == 'fail', onSelected: (_) => setState(() => _filter = 'fail')),
           ]),
         ),
-        Expanded(child: RefreshIndicator(
-          onRefresh: _refresh,
-          child: list.isEmpty
-              ? ListView(children: const [SizedBox(height: 120), Center(child: Text('还没有消息记录\n点右下角「发送推送」，或等外部推送进来', textAlign: TextAlign.center))])
-              : ListView.builder(
-                  padding: const EdgeInsets.only(bottom: 88),
-                  itemCount: list.length,
-                  itemBuilder: (ctx, i) {
-                    final m = Map<String, dynamic>.from(list[i] as Map);
-                    final rs = (m['results'] as List?) ?? const [];
-                    var okn = 0;
-                    for (final r in rs) {
-                      if ((r as Map)['ok'] == true) okn += 1;
-                    }
-                    final color = rs.isEmpty ? t.muted : (okn == rs.length ? t.ok : t.fail);
-                    final status = rs.isEmpty ? '未投递' : '$okn/${rs.length} 成功';
-                    return ListTile(
-                      onTap: () => _detail(m),
-                      leading: Icon(rs.isEmpty ? Icons.inbox_outlined : (okn == rs.length ? Icons.check_circle_outline : Icons.error_outline), color: color),
-                      title: Text((m['title'] ?? '(无标题)').toString(), maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${_fmtTime((m['ts'] ?? 0) as int)} · ${(m['content'] ?? '').toString()}',
-                          maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                      trailing: Text(status, style: TextStyle(color: color, fontSize: 12)),
-                    );
-                  },
-                ),
-        )),
+        Expanded(child: TabBarView(controller: _tab, children: [
+          _listBody(_filteredOf(_recent)),
+          _listBody(_filteredOf(_msgs)),
+        ])),
       ]),
     );
   }
