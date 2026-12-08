@@ -9,6 +9,7 @@
 /// 「我的」页引导用户做电池白名单（ColorOS/MIUI/一加等）缓解。
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -45,14 +46,19 @@ class NotifyCenter {
   }
 
   /// 申请 POST_NOTIFICATIONS（Android 13+ 弹系统对话框，已授权则无感）；返回最新可用状态。
+  /// 走原生 MethodChannel（MainActivity），不依赖 flutter_local_notifications 的权限 API（各版本差异大）。
+  static const MethodChannel _sys = MethodChannel('pushhub/notify');
+
   static Future<bool> requestPermission() async {
     await init();
     try {
-      final a = _p
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-      if (a != null) await a.requestPermission();
+      final granted = await _sys.invokeMethod<bool>('requestNotificationPermission');
+      if (granted != null) {
+        AppLog.info(AppLogCat.app, 'POST_NOTIFICATIONS 原生申请结果: $granted');
+        return granted;
+      }
     } catch (e) {
-      AppLog.warn(AppLogCat.app, '通知权限申请失败', detail: '$e');
+      AppLog.warn(AppLogCat.app, '通知权限原生申请失败（非 Android 或通道未实现）', detail: '$e');
     }
     final ok = await enabled;
     AppLog.info(AppLogCat.app, '系统通知可用性: $ok');
