@@ -856,6 +856,67 @@ async function appendUserLog(env, uid, record) {
   logs.unshift(record);
   await kvPut(env, 'log:' + uid, logs.slice(0, (cfg.settings && cfg.settings.maxLogs) || 50));
 }
+async function appendMsg(env, uid, record) {
+  const msgs = (await kvGet(env, 'msg:' + uid)) || [];
+  msgs.unshift(record);
+  await kvPut(env, 'msg:' + uid, msgs.slice(0, 200));
+}
+
+/* LLM 智能总结：优先 Workers AI 绑定（变量名 AI，免费额度，无需任何 API key）。
+   绑定不存在时返回引导性错误，不影响消息收发主流程。 */
+async function llmRun(env, prompt) {
+  if (!env.AI) return { ok: false, error: '未配置 LLM：需在 Cloudflare Workers 设置里为本 Worker 添加 Workers AI 绑定（变量名 AI，模型选任意默认即可）。收发消息不受影响；绑定后智能总结立即可用。' };
+  const models = ['@cf/openai/gpt-oss-20b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/meta/llama-3.1-8b-instruct-fp8'];
+  let lastErr = '';
+  for (const model of models) {
+    try {
+      const out = await env.AI.run(model, { messages: [ { role: 'system', content: '你是推送消息助手。用简体中文输出简洁摘要（不超过300字），绝不复述密钥、令牌、密码或链接中的凭据。' }, { role: 'user', content: prompt } ], max_tokens: 512 });
+      const text = out && typeof out.response === 'string' ? out.response : (out && typeof out.result === 'string' ? out.result : '');
+      if (text && text.trim()) return { ok: true, summary: text.trim(), model };
+      lastErr = '模型返回为空';
+    } catch (e) { lastErr = String((e && e.message) || e); }
+  }
+  return { ok: false, error: 'LLM 调用失败：' + lastErr };
+}
+
+async function doLLMSummary(env, u, body) {
+  const msgs = (await kvGet(env, 'msg:' + u.id)) || [];
+  let picked = [];
+  const scope = body && body.scope === 'single' ? 'single' : 'today';
+  if (scope === 'single') {
+    const m = msgs.find((x) => x.id === body.id);
+    if (!m) return { ok: false, error: 'message not found' };
+    picked = [m];
+  } else {
+    const since = Date.now() - 24 * 3600 * 1000;
+    picked = msgs.filter((x) => (x.ts || 0) >= since).slice(0, 30);
+  }
+  if (!picked.length) return { ok: true, summary: '近 24 小时没有推送消息，暂无可总结的内容。', count: 0 };
+  let digest = '';
+  picked.forEach((m, i) => {
+    const rs = m.results || [];
+    const okn = rs.filter((r) => r.ok).length;
+    digest += '\n[' + (i + 1) + '] ' + new Date(m.ts).toISOString().slice(0, 16).replace('T', ' ') + ' 标题：' + (m.title || '(无标题)') + ' 内容：' + clip(m.content || '(无内容)', 240) + '（投递 ' + okn + '/' + rs.length + ' 成功）';
+  });
+  const prompt = '以下是用户 PushHub 近24小时收到的推送消息记录，请用简体中文输出简明摘要：先用要点列出值得注意的内容，再用一句话总体概括。不要输出密钥、令牌、密码或链接中的凭据等敏感信息。\n' + digest;
+  const r = await llmRun(env, prompt);
+  if (!r.ok) return r;
+  return { ok: true, summary: r.summary, model: r.model || '', count: picked.length };
+}
+
+async function sendAndRecord(env, u, origin, title, content, targetIds) {
+  const cfgAll = await loadUserConfig(env, u.id);
+  let targets = (cfgAll.targets || []).filter((t) => t.enabled !== false);
+  if (Array.isArray(targetIds) && targetIds.length) {
+    const wanted = {}; targetIds.forEach((x) => { wanted[x] = 1; });
+    targets = targets.filter((t) => wanted[t.id]);
+  }
+  const msg = { title: title || DEFAULT_TITLE, content: content || '', text: (title || DEFAULT_TITLE) + '\n' + (content || ''), image: null };
+  const results = await fanOutAccount(env, u, msg, origin, targets);
+  await appendMsg(env, u.id, { id: 'm' + Date.now().toString(36) + randHex(3), ts: Date.now(), kind: 'msg', title: clip(msg.title, 200), content: clip(msg.content, 3000), results: results.slice(0, 30) });
+  return results;
+}
+
 async function fanOutAccount(env, user, msg, origin, targets) {
   const results = [];
   for (const t of targets) {
@@ -979,6 +1040,26 @@ async function handleAccountData(env, request, url, u) {
     const msg = { title: DEFAULT_TITLE, content: '这是一条测试消息', text: DEFAULT_TITLE + '\n这是一条测试消息', image: null };
     const results = await fanOutAccount(env, u, msg, url.origin, [t]);
     return json({ ok: results[0].ok, detail: results[0].detail });
+  }
+  if (p === '/api/messages' && request.method === 'GET') return json({ ok: true, messages: (await kvGet(env, 'msg:' + u.id)) || [] });
+  if (p === '/api/messages' && request.method === 'DELETE') { await kvDel(env, 'msg:' + u.id); return json({ ok: true }); }
+  if (p === '/api/send' && request.method === 'POST') {
+    const b = await readJson(request);
+    if (!String(b.content || '').trim()) return json({ error: '内容不能为空' }, 400);
+    const results = await sendAndRecord(env, u, url.origin, clip(String(b.title || '').trim(), 200), clip(String(b.content || ''), 3000), b.targets);
+    return json({ ok: true, results });
+  }
+  if (p === '/api/messages/resend' && request.method === 'POST') {
+    const b = await readJson(request);
+    const msgs = (await kvGet(env, 'msg:' + u.id)) || [];
+    const m = msgs.find((x) => x.id === b.id);
+    if (!m) return json({ error: 'message not found' }, 404);
+    const results = await sendAndRecord(env, u, url.origin, m.title || '', m.content || '', b.targets);
+    return json({ ok: true, results });
+  }
+  if (p === '/api/summary' && request.method === 'POST') {
+    const b = await readJson(request).catch(() => ({}));
+    return json(await doLLMSummary(env, u, b));
   }
   if (p === '/api/logs' && request.method === 'GET') return json({ ok: true, logs: (await kvGet(env, 'log:' + u.id)) || [] });
   if (p === '/api/logs' && request.method === 'DELETE') { await kvDel(env, 'log:' + u.id); return json({ ok: true }); }
@@ -1200,6 +1281,26 @@ async function handleCompat(env, request, url) {
     const results = await fanOutAccount(env, u, msg, url.origin, [t]);
     return json({ ok: results[0].ok, detail: results[0].detail });
   }
+  if (p === '/admin/api/messages' && request.method === 'GET') return json({ ok: true, messages: (await kvGet(env, 'msg:' + u.id)) || [] });
+  if (p === '/admin/api/messages' && request.method === 'DELETE') { await kvDel(env, 'msg:' + u.id); return json({ ok: true }); }
+  if (p === '/admin/api/send' && request.method === 'POST') {
+    const b = await readJson(request);
+    if (!String(b.content || '').trim()) return json({ error: '内容不能为空' }, 400);
+    const results = await sendAndRecord(env, u, url.origin, clip(String(b.title || '').trim(), 200), clip(String(b.content || ''), 3000), b.targets);
+    return json({ ok: true, results });
+  }
+  if (p === '/admin/api/messages/resend' && request.method === 'POST') {
+    const b = await readJson(request);
+    const msgs = (await kvGet(env, 'msg:' + u.id)) || [];
+    const m = msgs.find((x) => x.id === b.id);
+    if (!m) return json({ error: 'message not found' }, 404);
+    const results = await sendAndRecord(env, u, url.origin, m.title || '', m.content || '', b.targets);
+    return json({ ok: true, results });
+  }
+  if (p === '/admin/api/summary' && request.method === 'POST') {
+    const b = await readJson(request).catch(() => ({}));
+    return json(await doLLMSummary(env, u, b));
+  }
   if (p === '/admin/api/logs' && request.method === 'GET') return json((await kvGet(env, 'log:' + u.id)) || []);
   if (p === '/admin/api/logs' && request.method === 'DELETE') { await kvDel(env, 'log:' + u.id); await kvDel(env, 'logs'); return json({ ok: true }); }
   if (p === '/admin/api/cleartargets' && request.method === 'POST') { cfg.targets = []; await saveUserConfig(env, u.id, cfg); return json({ ok: true }); }
@@ -1212,14 +1313,14 @@ const APP_HTML = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="light">
 <title>PushHub 控制台</title>
 <link rel="icon" href="data:,">
 <style>
 :root{
-  --bg:#0C111B; --surface:#131A27; --surface2:#182131; --line:#232D3F;
-  --fg:#E6EAF2; --muted:#8B95A7; --accent:#F5A524; --ok:#34D399; --err:#F87171;
-  --radius:12px;
+  --bg:#F1F3F8; --surface:#FFFFFF; --surface2:#EEF1F6; --line:#E3E8F0;
+  --fg:#1A2233; --muted:#6B7A90; --accent:#4A6CF7; --ok:#16A34A; --err:#E5484D;
+  --radius:14px;
 }
 @media (prefers-color-scheme: light){
   :root{ --bg:#F6F7FA; --surface:#FFFFFF; --surface2:#EEF1F6; --line:#D9DFE8; --fg:#1A2233; --muted:#5D6B82; }
@@ -1228,7 +1329,7 @@ const APP_HTML = `<!DOCTYPE html>
 body{background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;margin:0;min-height:100vh;font-size:15px;line-height:1.55}
 a{color:#60A5FA}
 button{font:inherit;cursor:pointer;border-radius:10px;padding:10px 16px;min-height:44px;border:1px solid transparent}
-button.primary{background:var(--accent);color:#0C111B;font-weight:600}
+button.primary{background:var(--accent);color:#FFFFFF;font-weight:600}
 button.ghost{background:transparent;color:var(--fg);border-color:var(--line)}
 button.danger{background:transparent;color:var(--err);border-color:var(--err)}
 button:disabled{opacity:.5;cursor:default}
@@ -1312,6 +1413,36 @@ details .inner{margin-top:12px}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:20;display:flex;flex-direction:column;gap:8px;align-items:center}
 #toast div{background:var(--surface2);border:1px solid var(--line);border-radius:999px;padding:8px 18px;font-size:13px;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* pushplus 风格改版 */
+main{max-width:640px;padding:14px}
+.hero{background:linear-gradient(135deg,#4A6CF7 0%,#6A5AE0 100%);border-radius:18px;padding:22px 18px;color:#fff;margin-bottom:6px;box-shadow:0 8px 24px rgba(74,108,247,.22)}
+.hero-top{display:flex;align-items:center;gap:14px}
+.avatar{width:58px;height:58px;border-radius:50%;background:rgba(255,255,255,.25);border:2px solid rgba(255,255,255,.65);display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700;flex:none;color:#fff}
+.hero-name{font-size:20px;font-weight:700;line-height:1.3}
+.hero-sub{font-size:13px;opacity:.88;margin-top:3px;word-break:break-all}
+.hero-btns{display:flex;gap:12px;margin-top:18px}
+.hbtn{flex:1;min-height:44px;border-radius:999px;font-weight:600;border:0;font-size:15px}
+.hbtn.ghosted{background:rgba(255,255,255,.22);color:#fff;border:1px solid rgba(255,255,255,.55)}
+.hbtn.solid{background:#FFD98E;color:#7A4E00}
+.mlabel{color:var(--muted);font-size:13px;font-weight:600;margin:18px 4px 8px}
+.menucard{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:4px 16px}
+.mrow{display:flex;align-items:center;gap:14px;padding:15px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+.mrow:last-child{border-bottom:0}
+.mrow .mic{width:22px;height:22px;color:#4A6CF7;flex:none}
+.mrow .mt{flex:1;font-size:16px;font-weight:500}
+.mrow .chev{color:var(--muted);transition:transform .18s;font-size:13px}
+.mrow.open .chev{transform:rotate(180deg)}
+.mgrid{display:none;padding:4px 0 14px}
+.mrow.open + .mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{display:flex;align-items:center;gap:9px;background:#F3F6FC;border:1px solid #E3E8F0;border-radius:12px;padding:12px 14px;font-size:14px;min-height:44px;cursor:pointer;color:var(--fg)}
+.tile:active{background:#E8EEFA}
+.tile .dot{width:6px;height:6px;border-radius:50%;background:#4A6CF7;flex:none}
+.pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px 8px;padding:18px 6px}
+.ptile{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;cursor:pointer;color:var(--fg)}
+.ptile .pic{width:24px;height:24px;color:#4A6CF7}
+.logoutbtn{width:100%;min-height:50px;border-radius:14px;background:var(--surface);border:1px solid var(--line);color:#E5484D;font-size:16px;font-weight:600;margin-top:20px}
+section.panel{display:none}
 </style>
 </head>
 <body><noscript><div style="margin:24px;padding:12px;border:1px solid #d33;border-radius:8px;color:#d33">此控制台需要启用 JavaScript 才能登录。请检查浏览器设置（或隐私/安全类扩展），启用后刷新重试。</div></noscript>
@@ -1341,7 +1472,9 @@ details .inner{margin-top:12px}
 <main id="appMain">
   <div id="banner" class="banner" role="alert"><span id="bannerText"></span><button class="ghost" onclick="hideBanner()">知道了</button></div>
 
-  <section>
+  <div class="hero"><div class="hero-top"><div class="avatar" id="heroAvatar">P</div><div class="hero-info"><div class="hero-name" id="heroName">…</div><div class="hero-sub" id="heroStats"></div></div></div><div class="hero-btns"><button class="hbtn ghosted" onclick="navSend()">发送推送</button><button class="hbtn solid" onclick="doLogout()">退出登录</button></div></div><div class="mlabel">主菜单</div><div class="menucard"><div class="mrow open" onclick="toggleMenu(this)"><svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7"/></svg><span class="mt">发送消息</span><span class="chev">▾</span></div><div class="mgrid"><div class="tile" onclick="navSend()"><span class="dot"></span>发送推送</div><div class="tile" onclick="navMsgs()"><span class="dot"></span>消息列表</div><div class="tile" onclick="doToday()"><span class="dot"></span>AI 总结（今日）</div><div class="tile" onclick="openSec('sec-targets');testAll()"><span class="dot"></span>测试推送</div><div class="tile" onclick="navApi()"><span class="dot"></span>推送地址</div><div class="tile" onclick="openSec('sec-wpush')"><span class="dot"></span>浏览器通知</div></div></div><div class="mlabel">个人中心</div><div class="menucard"><div class="pgrid"><div class="ptile" onclick="navTargets()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg><span>推送目标</span></div><div class="ptile" onclick="openSec('sec-logs')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>投递日志</span></div><div class="ptile" onclick="openSec('sec-account')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 8 0 0 1 16 0v1"/></svg><span>账号与密钥</span></div><div class="ptile" onclick="navSettings()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg><span>推送设置</span></div><div class="ptile" onclick="openSec('sec-wpush')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span>浏览器订阅</span></div><div class="ptile" id="tile-admin" style="display:none" onclick="openSec('sec-admin')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>用户管理</span></div></div></div><button class="logoutbtn" onclick="doLogout()">退出登录</button>
+
+  <section id="sec-api" class="panel">
     <h2>推送接口</h2>
     <div class="card">
       <div class="url">
@@ -1353,7 +1486,7 @@ details .inner{margin-top:12px}
     </div>
   </section>
 
-  <section>
+  <section id="sec-wpush" class="panel">
     <h2>浏览器订阅（Web Push）</h2>
     <div class="card">
       <div class="row" style="margin-bottom:10px">
@@ -1365,7 +1498,7 @@ details .inner{margin-top:12px}
     </div>
   </section>
 
-  <section>
+  <section id="sec-targets" class="panel">
     <h2>推送目标 <span id="cnt" class="count"></span></h2>
     <div class="card">
       <div id="targets" aria-live="polite"></div>
@@ -1377,7 +1510,7 @@ details .inner{margin-top:12px}
     </div>
   </section>
 
-  <section>
+  <section id="sec-settings" class="panel">
     <details class="card">
       <summary>推送设置</summary>
       <div class="inner">
@@ -1398,7 +1531,25 @@ details .inner{margin-top:12px}
     </details>
   </section>
 
-  <section>
+  <section id="sec-msgs" class="panel">
+    <h2>消息 <span id="msgcnt" class="count"></span></h2>
+    <div class="card">
+      <input id="m_title" placeholder="标题（可留空，默认「推送通知」）">
+      <textarea id="m_content" rows="3" placeholder="内容（必填）" style="margin-top:8px"></textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" onclick="sendMsg()">发送推送</button>
+        <button class="ghost" onclick="summarizeMsgs()">今日消息总结（AI）</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <select id="m_filter" onchange="renderMsgs()" style="width:auto;min-width:110px"><option value="all">全部状态</option><option value="ok">全部成功</option><option value="fail">有失败</option></select>
+        <input id="m_search" placeholder="搜索标题/内容" style="flex:1;min-width:150px" oninput="renderMsgs()">
+      </div>
+      <div id="m_sum" class="msg" style="display:none;white-space:pre-wrap"></div>
+      <div id="msgs" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <section id="sec-logs" class="panel">
     <h2>推送记录 <span id="logcnt" class="count"></span></h2>
     <div class="card">
       <div class="row" style="margin-bottom:10px">
@@ -1409,7 +1560,7 @@ details .inner{margin-top:12px}
     </div>
   </section>
 
-  <section>
+  <section id="sec-account" class="panel">
     <h2>账号</h2>
     <div class="card">
       <div class="fgrid two">
@@ -1435,7 +1586,7 @@ details .inner{margin-top:12px}
     </div>
   </section>
 
-  <section id="adminSec" style="display:none">
+  <section id="sec-admin" class="panel" style="display:none">
     <h2>用户管理 <span class="count">仅管理员可见</span></h2>
     <div class="card">
       <div class="fgrid" style="grid-template-columns:1fr 1fr auto;gap:10px;align-items:end" id="addUserRow">
@@ -1591,8 +1742,8 @@ function renderAll(){
   $('pushurl').textContent=location.origin+'/push/'+ME.pushKey;
   var sel=$('f_type');
   sel.innerHTML=Object.keys(STATE.types).map(function(k){return '<option value="'+k+'">'+h(STATE.types[k].label)+'</option>'}).join('');
-  fillSettings(); renderTargets(); renderLogs(STATE.logs); wpRefresh();
-  $('adminSec').style.display=ME.role==='admin'?'':'none';
+  fillSettings(); renderTargets(); renderLogs(STATE.logs); loadMsgs(); wpRefresh();
+  renderHero();
   ckLoad();
 }
 
@@ -1842,6 +1993,68 @@ function renderLogs(logs){
 async function loadLogs(){ try{ var r=await api('/api/logs'); var j=await r.json(); STATE.logs=j.logs; renderLogs(j.logs); }catch(e){} }
 async function clearLogs(){ if(!confirm('清空全部推送记录？')) return;
   try{ await api('/api/logs',{method:'DELETE'}); loadLogs(); toast('记录已清空'); }catch(e){} }
+/* ---------- 消息（收发记录 + 重发 + AI 总结） ---------- */
+var MSGS=[],MOPEN={};
+function mapiMsg(q,opt){return api(q,opt);}
+var EP_MSGS='/api/messages',EP_SEND='/api/send',EP_RESEND='/api/messages/resend',EP_SUMMARY='/api/summary';
+function mTime(ts){var d=new Date(ts),p=function(x){return (x<10?'0':'')+x};return (d.getMonth()+1)+'月'+d.getDate()+'日 '+p(d.getHours())+':'+p(d.getMinutes())}
+async function loadMsgs(){try{var r=await mapiMsg(EP_MSGS);var j=await r.json();MSGS=j.messages||[];renderMsgs()}catch(e){}}
+function mFilt(m){
+  var q=($('m_search').value||'').trim().toLowerCase();
+  if(q&&(m.title||'').toLowerCase().indexOf(q)<0&&(m.content||'').toLowerCase().indexOf(q)<0)return false;
+  var f=$('m_filter').value,rs=m.results||[],okn=rs.filter(function(r){return r.ok}).length;
+  if(f==='ok'&&okn<rs.length)return false;
+  if(f==='fail'&&okn===rs.length)return false;
+  return true;
+}
+function mItem(m){
+  var rs=m.results||[],okn=rs.filter(function(r){return r.ok}).length;
+  var rows='';
+  if(MOPEN[m.id]){rows=rs.map(function(r){return '<div style="font-size:12px;color:var(--muted);padding:2px 0">'+h(r.type)+'：'+(r.ok?'<span style="color:var(--ok)">成功</span>':'<span style="color:var(--err)">失败</span>')+(r.detail?' · '+h(String(r.detail).slice(0,120)):'')+'</div>'}).join('')}
+  return '<div style="border-top:1px solid var(--line);padding:10px 2px">'
+    +'<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><b>'+h(m.title||'(无标题)')+'</b>'
+    +'<span style="font-size:12px;color:var(--muted)">'+mTime(m.ts)+'</span>'
+    +(rs.length?('<span style="font-size:12px;color:'+(okn===rs.length?'var(--ok)':'var(--err)')+'">'+okn+'/'+rs.length+' 成功</span>'):'<span style="font-size:12px;color:var(--muted)">未投递（无启用目标）</span>')+'</div>'
+    +'<div style="font-size:13px;color:var(--muted);white-space:pre-wrap;max-height:96px;overflow:hidden">'+h(m.content||'')+'</div>'
+    +'<div class="row" style="margin-top:6px">'
+    +'<button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" data-id="'+m.id+'" onclick="mtoggle(this.dataset.id)">详情</button>'
+    +'<button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" data-id="'+m.id+'" onclick="resendMsg(this.dataset.id)">重发</button>'
+    +'<button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" data-id="'+m.id+'" onclick="summarizeOne(this.dataset.id)">AI 总结</button>'
+    +'</div>'+(rows?'<div style="margin-top:6px">'+rows+'</div>':'')+'</div>';
+}
+function renderMsgs(){
+  var list=MSGS.filter(mFilt);
+  $('msgcnt').textContent=list.length+'/'+MSGS.length;
+  $('msgs').innerHTML=list.length?list.map(mItem).join(''):'<div class="empty">还没有消息记录；上方发送推送，或等外部推送进来后显示</div>';  renderHero();
+}
+function mtoggle(id){if(MOPEN[id])delete MOPEN[id];else MOPEN[id]=1;renderMsgs()}
+async function sendMsg(){
+  var content=($('m_content').value||'').trim();
+  if(!content){toast('内容不能为空');return}
+  try{
+    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:($('m_title').value||'').trim(),content:content})});
+    var j=await r.json().catch(function(){return{}});
+    if(j.ok){$('m_title').value='';$('m_content').value='';toast('已发送');loadMsgs()}
+    else toast('发送失败：'+(j.error||('HTTP '+r.status)));
+  }catch(e){toast('发送失败：'+e.message)}
+}
+async function resendMsg(id){try{
+  var r=await mapiMsg(EP_RESEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});
+  var j=await r.json().catch(function(){return{}});
+  if(j.ok){toast('已重发');loadMsgs()}else toast('重发失败：'+(j.error||('HTTP '+r.status)));
+}catch(e){toast('重发失败：'+e.message)}}
+async function doSummary(body){
+  var el=$('m_sum');el.style.display='block';el.className='msg';el.textContent='AI 总结生成中…';
+  try{
+    var r=await mapiMsg(EP_SUMMARY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    var j=await r.json().catch(function(){return{}});
+    if(j.ok){el.className='msg ok';el.textContent=j.summary||'(空)'}
+    else{el.className='msg err';el.textContent=j.error||('HTTP '+r.status)}
+  }catch(e){el.className='msg err';el.textContent='总结失败：'+e.message}
+}
+function summarizeMsgs(){doSummary({scope:'today'})}
+function summarizeOne(id){doSummary({scope:'single',id:id})}
+
 
 /* ---------- 改密 ---------- */
 async function changePw(){
@@ -1913,6 +2126,34 @@ async function addUser(){
   }catch(e){ m.textContent='创建失败：'+e.message; m.className='msg err'; }
 }
 
+
+/* ---------- pushplus 风格导航 ---------- */
+function tgSec(id){var e=$(id);if(!e)return;e.style.display=(e.style.display==='none')?'':'none'}
+function openSec(id,focus){var e=$(id);if(!e)return;e.style.display='';try{e.scrollIntoView({behavior:'smooth',block:'start'})}catch(x){e.scrollIntoView()};if(focus){var f=$(focus);if(f)setTimeout(function(){try{f.focus()}catch(x){}},400)}}
+function navSend(){openSec(SEC_MSG,'m_title')}
+function navMsgs(){openSec(SEC_MSG,'m_search')}
+function navTargets(){openSec('sec-targets')}
+function navApi(){openSec('sec-api')}
+function navSettings(){openSec('sec-settings')}
+function doToday(){openSec(SEC_MSG);summarizeMsgs()}
+function toggleMenu(row){row.classList.toggle('open')}
+
+function navWpush(){openSec('sec-wpush')}
+function navLogs(){openSec('sec-logs')}
+function navAccount(){openSec('sec-account')}
+function navAdmin(){openSec('sec-admin')}
+var SEC_MSG='sec-msgs';
+function renderHero(){
+  var a=$('heroAvatar');if(!a)return;
+  var name=(ME&&ME.username)?ME.username:'用户';
+  a.textContent=name.slice(0,1).toUpperCase();
+  $('heroName').textContent=name+((ME&&ME.role==='admin')?' · 管理员':'');
+  var tgn=(STATE&&STATE.targets)?STATE.targets.length:0;
+  var today=0;var d=new Date();d.setHours(0,0,0,0);
+  for(var i=0;i<MSGS.length;i++){if((MSGS[i].ts||0)>=d.getTime())today+=1}
+  $('heroStats').textContent='目标 '+tgn+' · 消息 '+MSGS.length+' · 今日 '+today;
+  var ta=$('tile-admin');if(ta)ta.style.display=(ME&&ME.role==='admin')?'':'none';
+}
 /* ---------- 初始化 ---------- */
 var dlg=document.getElementById('dlg');
 if(TOKEN) boot(); else showLogin();
@@ -1966,6 +2207,7 @@ async function handlePush(env, request, url) {
   }
   const msg = await parseIncoming(request);
   const results = await fanOutAccount(env, u, msg, url.origin, targets.filter((t) => t.enabled !== false));
+  await appendMsg(env, u.id, { id: 'm' + Date.now().toString(36) + randHex(3), ts: Date.now(), kind: 'msg', title: clip(msg.title || DEFAULT_TITLE, 200), content: clip(msg.content || msg.body || msg.text || '', 3000), results: results.slice(0, 30) });
   return json({ ok: true, results });
 }
 
@@ -1975,7 +2217,7 @@ async function handle(request, env) {
   try {
     if (url.pathname === '/health') {
       const idx = (await kvGet(env, 'useridx')) || [];
-      return json({ ok: true, service: 'pushhub', version: '2.1.1-compatkey', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
+      return json({ ok: true, service: 'pushhub', version: '2.5.1-ui', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
     }
     if (url.pathname === '/' || url.pathname === '/app' || url.pathname === '/app/') return text(APP_HTML, 200, { 'Content-Type': 'text/html; charset=utf-8' });
     if (url.pathname === '/login') return Response.redirect(url.origin + '/app', 302);
@@ -2172,9 +2414,9 @@ const ADMIN_HTML = `<!DOCTYPE html>
 <title>Push Relay · 控制台</title>
 <style>
 :root{
-  --bg:#0C111B; --surface:#131A27; --surface2:#182131; --line:#232D3F;
-  --fg:#E7EDF5; --dim:#8A97AB; --accent:#F5A524; --accent-ink:#1A1305;
-  --ok:#34D399; --err:#F87171; --focus:#F5A524;
+  --bg:#F1F3F8; --surface:#FFFFFF; --surface2:#EEF1F6; --line:#E3E8F0;
+  --fg:#1A2233; --dim:#6B7A90; --accent:#4A6CF7; --accent-ink:#FFFFFF;
+  --ok:#16A34A; --err:#E5484D; --focus:#4A6CF7;
 }
 @media (prefers-color-scheme: light){
   :root{
@@ -2258,6 +2500,7 @@ button.icon{padding:0;width:44px;display:inline-flex;align-items:center;justify-
 .testline{font-size:12px;margin-top:4px}
 .testline .ok{color:var(--ok)} .testline .err{color:var(--err)}
 
+
 /* ---------- 设置 ---------- */
 details.card{padding:0}
 details.card summary{cursor:pointer;padding:14px 16px;font-size:14px;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center}
@@ -2317,6 +2560,36 @@ dialog::backdrop{background:rgba(4,8,14,.6)}
 .ferr{font-size:12px;color:var(--err);min-height:16px;margin-top:4px}
 .fhint{font-size:12px;color:var(--dim);margin-top:10px}
 .req::after{content:" *";color:var(--err)}
+
+/* pushplus 风格改版 */
+main{max-width:640px;padding:14px}
+.hero{background:linear-gradient(135deg,#4A6CF7 0%,#6A5AE0 100%);border-radius:18px;padding:22px 18px;color:#fff;margin-bottom:6px;box-shadow:0 8px 24px rgba(74,108,247,.22)}
+.hero-top{display:flex;align-items:center;gap:14px}
+.avatar{width:58px;height:58px;border-radius:50%;background:rgba(255,255,255,.25);border:2px solid rgba(255,255,255,.65);display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700;flex:none;color:#fff}
+.hero-name{font-size:20px;font-weight:700;line-height:1.3}
+.hero-sub{font-size:13px;opacity:.88;margin-top:3px;word-break:break-all}
+.hero-btns{display:flex;gap:12px;margin-top:18px}
+.hbtn{flex:1;min-height:44px;border-radius:999px;font-weight:600;border:0;font-size:15px}
+.hbtn.ghosted{background:rgba(255,255,255,.22);color:#fff;border:1px solid rgba(255,255,255,.55)}
+.hbtn.solid{background:#FFD98E;color:#7A4E00}
+.mlabel{color:var(--dim);font-size:13px;font-weight:600;margin:18px 4px 8px}
+.menucard{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:4px 16px}
+.mrow{display:flex;align-items:center;gap:14px;padding:15px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+.mrow:last-child{border-bottom:0}
+.mrow .mic{width:22px;height:22px;color:#4A6CF7;flex:none}
+.mrow .mt{flex:1;font-size:16px;font-weight:500}
+.mrow .chev{color:var(--dim);transition:transform .18s;font-size:13px}
+.mrow.open .chev{transform:rotate(180deg)}
+.mgrid{display:none;padding:4px 0 14px}
+.mrow.open + .mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{display:flex;align-items:center;gap:9px;background:#F3F6FC;border:1px solid #E3E8F0;border-radius:12px;padding:12px 14px;font-size:14px;min-height:44px;cursor:pointer;color:var(--fg)}
+.tile:active{background:#E8EEFA}
+.tile .dot{width:6px;height:6px;border-radius:50%;background:#4A6CF7;flex:none}
+.pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px 8px;padding:18px 6px}
+.ptile{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;cursor:pointer;color:var(--fg)}
+.ptile .pic{width:24px;height:24px;color:#4A6CF7}
+.logoutbtn{width:100%;min-height:50px;border-radius:14px;background:var(--surface);border:1px solid var(--line);color:#E5484D;font-size:16px;font-weight:600;margin-top:20px}
+section.panel{display:none}
 </style>
 </head>
 <body>
@@ -2339,7 +2612,9 @@ dialog::backdrop{background:rgba(4,8,14,.6)}
     <button class="ghost" onclick="hideBanner()">知道了</button>
   </div>
 
-  <section class="endpoint card entrance" aria-labelledby="epCap">
+  <div class="hero"><div class="hero-top"><div class="avatar" id="heroAvatar">K</div><div class="hero-info"><div class="hero-name" id="heroName">兼容密钥控制台</div><div class="hero-sub" id="heroStats">未连接</div></div></div><div class="hero-btns"><button class="hbtn ghosted" onclick="navSend()">发送推送</button><button class="hbtn solid" onclick="v1Logout()">断开连接</button></div></div><div class="mlabel">主菜单</div><div class="menucard"><div class="mrow open" onclick="toggleMenu(this)"><svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7"/></svg><span class="mt">发送消息</span><span class="chev">▾</span></div><div class="mgrid"><div class="tile" onclick="navSend()"><span class="dot"></span>发送推送</div><div class="tile" onclick="navMsgs()"><span class="dot"></span>消息列表</div><div class="tile" onclick="doToday()"><span class="dot"></span>AI 总结（今日）</div><div class="tile" onclick="openSec('sec-targets');testAll()"><span class="dot"></span>全部测试</div><div class="tile" onclick="navApi()"><span class="dot"></span>推送地址</div></div></div><div class="mlabel">个人中心</div><div class="menucard"><div class="pgrid"><div class="ptile" onclick="navTargets()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg><span>推送目标</span></div><div class="ptile" onclick="openSec('sec-logs')"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>投递日志</span></div><div class="ptile" onclick="navSettings()"><svg class="pic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg><span>推送设置</span></div></div></div><button class="logoutbtn" onclick="v1Logout()">退出登录</button>
+
+  <section id="sec-api" class="panel endpoint card entrance" aria-labelledby="epCap">
     <div class="cap" id="epCap">推送接口 · 把这个地址填进任何支持 Webhook 的服务</div>
     <div class="url">
       <div id="pushurl" class="mono" role="textbox" tabindex="0" aria-readonly="true">连接后显示</div>
@@ -2348,7 +2623,7 @@ dialog::backdrop{background:rgba(4,8,14,.6)}
     <div class="hint">自适应 JSON / multipart / 表单 / 纯文本 / GET 参数，发送端一般不用改任何东西。Uptime Kuma、Grafana、青龙面板、CI 通知、三月七小助手、你自己的脚本都可以直接用。</div>
   </section>
 
-  <section>
+  <section id="sec-targets" class="panel">
     <h2>推送目标 <span id="cnt" class="count"></span></h2>
     <div class="card">
       <div id="targets" aria-live="polite"></div>
@@ -2359,7 +2634,7 @@ dialog::backdrop{background:rgba(4,8,14,.6)}
     </div>
   </section>
 
-  <section>
+  <section id="sec-settings" class="panel">
     <details class="card">
       <summary>推送设置</summary>
       <div class="inner">
@@ -2382,7 +2657,25 @@ dialog::backdrop{background:rgba(4,8,14,.6)}
     </details>
   </section>
 
-  <section>
+  <section id="sec-msgs" class="panel">
+    <h2>消息 <span id="msgcnt" class="count"></span></h2>
+    <div class="card">
+      <input id="m_title" placeholder="标题（可留空，默认「推送通知」）">
+      <textarea id="m_content" rows="3" placeholder="内容（必填）" style="margin-top:8px"></textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" onclick="sendMsg()">发送推送</button>
+        <button class="ghost" onclick="summarizeMsgs()">今日消息总结（AI）</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <select id="m_filter" onchange="renderMsgs()" style="width:auto;min-width:110px"><option value="all">全部状态</option><option value="ok">全部成功</option><option value="fail">有失败</option></select>
+        <input id="m_search" placeholder="搜索标题/内容" style="flex:1;min-width:150px" oninput="renderMsgs()">
+      </div>
+      <div id="m_sum" class="msg" style="display:none;white-space:pre-wrap"></div>
+      <div id="msgs" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <section id="sec-logs" class="panel">
     <h2>推送记录 <span id="logcnt" class="count"></span></h2>
     <div class="card">
       <div class="row" style="margin-bottom:10px">
@@ -2445,6 +2738,7 @@ async function boot(){
     sel.innerHTML=Object.keys(STATE.types).map(function(k){return '<option value="'+k+'">'+h(STATE.types[k].label)+'</option>'}).join('');
     fillSettings();
     renderTargets(); renderLogs(STATE.logs);
+    renderHero();
     setMsg('已连接 · '+STATE.targets.length+' 个目标','ok');
     toast('配置已载入');
   }catch(e){
@@ -2452,6 +2746,28 @@ async function boot(){
     showBanner('连接失败：'+e.message+'。请检查 ADMIN_TOKEN 是否正确，确认后点「连接」重试。');
   }
   btn.disabled=false;
+}
+
+/* ---------- pushplus 风格导航 ---------- */
+function tgSec(id){var e=$(id);if(!e)return;e.style.display=(e.style.display==='none')?'':'none'}
+function openSec(id,focus){var e=$(id);if(!e)return;e.style.display='';try{e.scrollIntoView({behavior:'smooth',block:'start'})}catch(x){e.scrollIntoView()};if(focus){var f=$(focus);if(f)setTimeout(function(){try{f.focus()}catch(x){}},400)}}
+function navSend(){openSec(SEC_MSG,'m_title')}
+function navMsgs(){openSec(SEC_MSG,'m_search')}
+function navTargets(){openSec('sec-targets')}
+function navApi(){openSec('sec-api')}
+function navSettings(){openSec('sec-settings')}
+function navLogs(){openSec('sec-logs')}
+function doToday(){openSec(SEC_MSG);summarizeMsgs()}
+function toggleMenu(row){row.classList.toggle('open')}
+var SEC_MSG='sec-msgs';
+function v1Logout(){try{localStorage.removeItem('push_relay_key')}catch(e){}$('key').value='';KEY='';setMsg('','');location.reload()}
+function renderHero(){
+  var a=$('heroAvatar');if(!a)return;
+  var fp=(KEY&&KEY.length>=12)?(KEY.slice(0,4)+'…'+KEY.slice(-4)+'（长度 '+KEY.length+'）'):'未连接';
+  var tgn=(STATE&&STATE.targets)?STATE.targets.length:0;
+  var today=0;var d=new Date();d.setHours(0,0,0,0);
+  for(var i=0;i<MSGS.length;i++){if((MSGS[i].ts||0)>=d.getTime())today+=1}
+  $('heroStats').textContent=fp+' · 目标 '+tgn+' · 今日消息 '+today;
 }
 
 /* ---------- 设置 ---------- */
@@ -2647,9 +2963,71 @@ function renderLogs(logs){
       +'</div>';
   }).join('');
 }
-async function loadLogs(){ var r=await fetch(auth('state')); var j=await r.json(); STATE.logs=j.logs; renderLogs(j.logs) }
+async function loadLogs(){ var r=await fetch(auth('state')); var j=await r.json(); STATE.logs=j.logs; renderLogs(j.logs); loadMsgs() }
 async function clearLogs(){ if(!confirm('清空全部推送记录？')) return;
   await fetch(auth('logs'),{method:'DELETE'}); loadLogs(); toast('记录已清空') }
+/* ---------- 消息（收发记录 + 重发 + AI 总结） ---------- */
+var MSGS=[],MOPEN={};
+function mapiMsg(q,opt){return fetch(auth(q),opt);}
+var EP_MSGS='messages',EP_SEND='send',EP_RESEND='messages/resend',EP_SUMMARY='summary';
+function mTime(ts){var d=new Date(ts),p=function(x){return (x<10?'0':'')+x};return (d.getMonth()+1)+'月'+d.getDate()+'日 '+p(d.getHours())+':'+p(d.getMinutes())}
+async function loadMsgs(){try{var r=await mapiMsg(EP_MSGS);var j=await r.json();MSGS=j.messages||[];renderMsgs()}catch(e){}}
+function mFilt(m){
+  var q=($('m_search').value||'').trim().toLowerCase();
+  if(q&&(m.title||'').toLowerCase().indexOf(q)<0&&(m.content||'').toLowerCase().indexOf(q)<0)return false;
+  var f=$('m_filter').value,rs=m.results||[],okn=rs.filter(function(r){return r.ok}).length;
+  if(f==='ok'&&okn<rs.length)return false;
+  if(f==='fail'&&okn===rs.length)return false;
+  return true;
+}
+function mItem(m){
+  var rs=m.results||[],okn=rs.filter(function(r){return r.ok}).length;
+  var rows='';
+  if(MOPEN[m.id]){rows=rs.map(function(r){return '<div style="font-size:12px;color:var(--muted);padding:2px 0">'+h(r.type)+'：'+(r.ok?'<span style="color:var(--ok)">成功</span>':'<span style="color:var(--err)">失败</span>')+(r.detail?' · '+h(String(r.detail).slice(0,120)):'')+'</div>'}).join('')}
+  return '<div style="border-top:1px solid var(--line);padding:10px 2px">'
+    +'<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><b>'+h(m.title||'(无标题)')+'</b>'
+    +'<span style="font-size:12px;color:var(--muted)">'+mTime(m.ts)+'</span>'
+    +(rs.length?('<span style="font-size:12px;color:'+(okn===rs.length?'var(--ok)':'var(--err)')+'">'+okn+'/'+rs.length+' 成功</span>'):'<span style="font-size:12px;color:var(--muted)">未投递（无启用目标）</span>')+'</div>'
+    +'<div style="font-size:13px;color:var(--muted);white-space:pre-wrap;max-height:96px;overflow:hidden">'+h(m.content||'')+'</div>'
+    +'<div class="row" style="margin-top:6px">'
+    +'<button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" data-id="'+m.id+'" onclick="mtoggle(this.dataset.id)">详情</button>'
+    +'<button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" data-id="'+m.id+'" onclick="resendMsg(this.dataset.id)">重发</button>'
+    +'<button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" data-id="'+m.id+'" onclick="summarizeOne(this.dataset.id)">AI 总结</button>'
+    +'</div>'+(rows?'<div style="margin-top:6px">'+rows+'</div>':'')+'</div>';
+}
+function renderMsgs(){
+  var list=MSGS.filter(mFilt);
+  $('msgcnt').textContent=list.length+'/'+MSGS.length;
+  $('msgs').innerHTML=list.length?list.map(mItem).join(''):'<div class="empty">还没有消息记录；上方发送推送，或等外部推送进来后显示</div>';  renderHero();
+}
+function mtoggle(id){if(MOPEN[id])delete MOPEN[id];else MOPEN[id]=1;renderMsgs()}
+async function sendMsg(){
+  var content=($('m_content').value||'').trim();
+  if(!content){toast('内容不能为空');return}
+  try{
+    var r=await mapiMsg(EP_SEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:($('m_title').value||'').trim(),content:content})});
+    var j=await r.json().catch(function(){return{}});
+    if(j.ok){$('m_title').value='';$('m_content').value='';toast('已发送');loadMsgs()}
+    else toast('发送失败：'+(j.error||('HTTP '+r.status)));
+  }catch(e){toast('发送失败：'+e.message)}
+}
+async function resendMsg(id){try{
+  var r=await mapiMsg(EP_RESEND,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});
+  var j=await r.json().catch(function(){return{}});
+  if(j.ok){toast('已重发');loadMsgs()}else toast('重发失败：'+(j.error||('HTTP '+r.status)));
+}catch(e){toast('重发失败：'+e.message)}}
+async function doSummary(body){
+  var el=$('m_sum');el.style.display='block';el.className='msg';el.textContent='AI 总结生成中…';
+  try{
+    var r=await mapiMsg(EP_SUMMARY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    var j=await r.json().catch(function(){return{}});
+    if(j.ok){el.className='msg ok';el.textContent=j.summary||'(空)'}
+    else{el.className='msg err';el.textContent=j.error||('HTTP '+r.status)}
+  }catch(e){el.className='msg err';el.textContent='总结失败：'+e.message}
+}
+function summarizeMsgs(){doSummary({scope:'today'})}
+function summarizeOne(id){doSummary({scope:'single',id:id})}
+
 
 function copyUrl(){
   var txt=$('pushurl').textContent;
