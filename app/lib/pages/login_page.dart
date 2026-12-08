@@ -44,7 +44,14 @@ class _LoginPageState extends State<LoginPage> {
     AppLog.info(AppLogCat.conn, '连接已保存：${a.label.isEmpty ? a.base : a.label}（${a.base}）');
     if (!mounted) return;
     setState(() => _busy = false);
-    widget.onDone?.call(a);
+    if (widget.onDone != null) {
+      widget.onDone!(a);
+    } else {
+      // 首启模式选择 / 我的页跳转路径（Navigator.push<Account>）：连接成功后必须带结果返回，
+      // 否则页面停在登录页且无任何反馈（v2.2.0 「点连接没反应」的根因）。
+      AppLog.info(AppLogCat.conn, '连接成功，返回主界面');
+      Navigator.of(context).pop(a);
+    }
   }
 
   @override
