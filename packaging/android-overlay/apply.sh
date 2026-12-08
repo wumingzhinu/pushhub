@@ -52,10 +52,10 @@ if s.count(needle) != 1:
     print('WARN: template release signingConfig line not found, skip signing patch')
     sys.exit(0)
 replacement = """// pushhubReleaseSigning: key.properties（CI 由 Secrets 解码生成）存在时用固定 release 签名
-        val pushhubReleaseProps = java.util.Properties()
+        val pushhubReleaseProps = Properties()
         val pushhubReleasePropsFile = rootProject.file("key.properties")
         if (pushhubReleasePropsFile.exists()) {
-            pushhubReleasePropsFile.inputStream().use { pushhubReleaseProps.load(it) }
+            pushhubReleasePropsFile.inputStream().use { stream -> pushhubReleaseProps.load(stream) }
         }
         signingConfig = if (pushhubReleasePropsFile.exists())
             signingConfigs.create("pushhubRelease") {
@@ -67,6 +67,8 @@ replacement = """// pushhubReleaseSigning: key.properties（CI 由 Secrets 解�
         else
             signingConfigs.getByName("debug")"""
 s = s.replace(needle, replacement)
+if 'import java.util.Properties' not in s:
+    s = 'import java.util.Properties\n' + s
 open(p, 'w', encoding='utf-8').write(s)
 print('build.gradle.kts: fixed-release signing patched')
 PYEOF
