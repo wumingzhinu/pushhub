@@ -22,6 +22,12 @@ class ApiClient {
 
   ApiClient({required this.base, required this.key, this.token});
 
+  /// 密钥指纹（首4…尾4 + 长度）：日志可对照粘贴是否完整，又不外泄完整密钥
+  static String maskKey(String k) {
+    if (k.length < 12) return '***（长度 ${k.length}）';
+    return '${k.substring(0, 4)}…${k.substring(k.length - 4)}（长度 ${k.length}）';
+  }
+
   static Future<ApiResult> login(String base, String username, String password) async {
     final r = await _post(base, '/auth/login', {'username': username, 'password': password});
     return r;
@@ -84,7 +90,10 @@ class ApiClient {
       final r = await _h.delete(_u(path).replace(queryParameters: {
         ..._u(path).queryParameters, 'key': key,
       }), headers: _headers()).timeout(const Duration(seconds: 15));
-      if (r.statusCode != 200) AppLog.warn(AppLogCat.conn, 'DELETE $path HTTP ${r.statusCode}', detail: r.body);
+      if (r.statusCode != 200) {
+        AppLog.warn(AppLogCat.conn, 'DELETE $path HTTP ${r.statusCode}',
+            detail: r.statusCode == 401 ? '${r.body}（密钥 ${maskKey(key)}）' : r.body);
+      }
       return ApiResult(r.statusCode, _json(r.body));
     } catch (e) {
       AppLog.connError('DELETE $path 失败', e);
@@ -97,7 +106,12 @@ class ApiClient {
       final r = await _h.get(_u(path).replace(queryParameters: {
         ..._u(path).queryParameters, 'key': key,
       }), headers: _headers()).timeout(const Duration(seconds: 15));
-      if (r.statusCode != 200) AppLog.warn(AppLogCat.conn, 'GET $path HTTP ${r.statusCode}', detail: r.body);
+      if (r.statusCode != 200) {
+        AppLog.warn(AppLogCat.conn, 'GET $path HTTP ${r.statusCode}',
+            detail: r.statusCode == 401
+                ? '${r.body}（已携带 key 参数与 X-Admin-Key，密钥 ${maskKey(key)}）——请对照网页控制台「账号」卡片里的兼容密钥'
+                : r.body);
+      }
       return ApiResult(r.statusCode, _json(r.body));
     } catch (e) {
       AppLog.connError('GET $path 失败', e);
@@ -112,7 +126,9 @@ class ApiClient {
       }), headers: {..._headers(), 'Content-Type': 'application/json'},
           body: jsonEncode(body)).timeout(const Duration(seconds: 30));
       AppLog.info(AppLogCat.conn, 'POST $path HTTP ${r.statusCode}',
-          detail: r.statusCode != 200 ? r.body : null);
+          detail: r.statusCode == 401
+              ? '${r.body}（密钥 ${maskKey(key)}）——请对照网页控制台「账号」卡片里的兼容密钥'
+              : (r.statusCode != 200 ? r.body : null));
       return ApiResult(r.statusCode, _json(r.body));
     } catch (e) {
       AppLog.connError('POST $path 失败', e);

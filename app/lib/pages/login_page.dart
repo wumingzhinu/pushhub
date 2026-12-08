@@ -40,9 +40,20 @@ class _LoginPageState extends State<LoginPage> {
       setState(() { _busy = false; _error = '请填写服务地址（https://...）与访问密钥'; });
       return;
     }
-    AppLog.info(AppLogCat.conn, '发起连接：$base（${base.contains('wuyua') ? '备用域名' : '主域名'}）');
+    AppLog.info(AppLogCat.conn, '发起连接：$base（${base.contains('wuyua') ? '备用域名' : '主域名'}），密钥 ${ApiClient.maskKey(key)}');
     // 后台自检 /health（只记日志，不阻塞连接流程；帮助定位 DNS 解析等底层问题）
     ApiClient.probeHealth(base);
+    // 真实鉴权校验：密钥被服务器拒绝时立刻提示并留在连接页（不保存错误账号）
+    final check = await ApiClient(base: base, key: key).state();
+    if (check.status != 200) {
+      final hint = check.status == 401
+          ? '服务器拒绝密钥（HTTP 401）。请打开网页控制台 →「账号」卡片，完整复制兼容密钥（ADMIN_TOKEN）后重新粘贴'
+          : '服务器响应异常（HTTP ${check.status}）';
+      AppLog.warn(AppLogCat.conn, '密钥校验未通过：HTTP ${check.status}', detail: check.error);
+      setState(() { _busy = false; _error = hint; });
+      return;
+    }
+    AppLog.info(AppLogCat.conn, '密钥校验通过（HTTP 200）');
     final a = Account(
       id: 'acct-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(9999)}',
       label: _label.text.trim().isEmpty ? base : _label.text.trim(),
