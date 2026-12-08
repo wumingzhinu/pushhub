@@ -1410,7 +1410,7 @@ details .inner{margin-top:12px}
 .log:last-child{border-bottom:0}
 .log .when{color:var(--muted);font-size:12px;margin-left:8px}
 .log .content{color:var(--muted);font-size:13px;margin-top:4px;white-space:pre-wrap;word-break:break-all}
-#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:20;display:flex;flex-direction:column;gap:8px;align-items:center}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:20;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
 #toast div{background:var(--surface2);border:1px solid var(--line);border-radius:999px;padding:8px 18px;font-size:13px;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 
@@ -2128,8 +2128,8 @@ async function addUser(){
 
 
 /* ---------- pushplus 风格导航 ---------- */
-function tgSec(id){var e=$(id);if(!e)return;e.style.display=(e.style.display==='none')?'':'none'}
-function openSec(id,focus){var e=$(id);if(!e)return;e.style.display='';try{e.scrollIntoView({behavior:'smooth',block:'start'})}catch(x){e.scrollIntoView()};if(focus){var f=$(focus);if(f)setTimeout(function(){try{f.focus()}catch(x){}},400)}}
+function tgSec(id){var e=$(id);if(!e)return;e.style.display=(e.style.display==='none')?'block':'none'}
+function openSec(id,focus){var e=$(id);if(!e)return;e.style.display='block';try{e.scrollIntoView({behavior:'smooth',block:'start'})}catch(x){e.scrollIntoView()};if(focus){var f=$(focus);if(f)setTimeout(function(){try{f.focus()}catch(x){}},400)}}
 function navSend(){openSec(SEC_MSG,'m_title')}
 function navMsgs(){openSec(SEC_MSG,'m_search')}
 function navTargets(){openSec('sec-targets')}
@@ -2217,7 +2217,7 @@ async function handle(request, env) {
   try {
     if (url.pathname === '/health') {
       const idx = (await kvGet(env, 'useridx')) || [];
-      return json({ ok: true, service: 'pushhub', version: '2.5.1-ui', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
+      return json({ ok: true, service: 'pushhub', version: '2.5.3-toastfix', users: idx.length, adapterTypes: Object.keys(ADAPTERS).length });
     }
     if (url.pathname === '/' || url.pathname === '/app' || url.pathname === '/app/') return text(APP_HTML, 200, { 'Content-Type': 'text/html; charset=utf-8' });
     if (url.pathname === '/login') return Response.redirect(url.origin + '/app', 302);
@@ -2541,7 +2541,7 @@ details.card .inner{padding:0 16px 16px}
 .banner.show{display:flex;gap:10px;align-items:flex-start}
 .banner button{margin-left:auto;flex:none}
 #toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);
-  display:flex;flex-direction:column;gap:8px;z-index:40;width:min(90vw,360px)}
+  display:flex;flex-direction:column;gap:8px;z-index:40;width:min(90vw,360px);pointer-events:none}
 #toast div{background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:10px 14px;
   font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.35);animation:rise .3s both}
 
@@ -2749,8 +2749,8 @@ async function boot(){
 }
 
 /* ---------- pushplus 风格导航 ---------- */
-function tgSec(id){var e=$(id);if(!e)return;e.style.display=(e.style.display==='none')?'':'none'}
-function openSec(id,focus){var e=$(id);if(!e)return;e.style.display='';try{e.scrollIntoView({behavior:'smooth',block:'start'})}catch(x){e.scrollIntoView()};if(focus){var f=$(focus);if(f)setTimeout(function(){try{f.focus()}catch(x){}},400)}}
+function tgSec(id){var e=$(id);if(!e)return;e.style.display=(e.style.display==='none')?'block':'none'}
+function openSec(id,focus){var e=$(id);if(!e)return;e.style.display='block';try{e.scrollIntoView({behavior:'smooth',block:'start'})}catch(x){e.scrollIntoView()};if(focus){var f=$(focus);if(f)setTimeout(function(){try{f.focus()}catch(x){}},400)}}
 function navSend(){openSec(SEC_MSG,'m_title')}
 function navMsgs(){openSec(SEC_MSG,'m_search')}
 function navTargets(){openSec('sec-targets')}
