@@ -110,8 +110,6 @@ class _LocalHubPanelState extends State<LocalHubPanel> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).extension<AppTokens>()!;
     final hub = widget.hub;
-    final hub = widget.hub;
-    final hub = widget.hub;
     final running = hub?.running == true;
     final mono = const TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.45);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
