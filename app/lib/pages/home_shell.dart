@@ -13,6 +13,7 @@ import 'dashboard_page.dart';
 import 'targets_page.dart';
 import 'groups_page.dart';
 import 'logs_page.dart';
+import 'messages_page.dart';
 import 'me_page.dart';
 
 class HomeShell extends StatefulWidget {
@@ -265,7 +266,7 @@ class _HomeShellState extends State<HomeShell> {
       DashboardPage(api: _api!, account: _account!),
       TargetsPage(api: _api!),
       GroupsPage(api: _api!, base: _account!.base),
-      LogsPage(api: _api!),
+      MessagesPage(api: _api!),
       MePage(
         api: _api!, account: _account!,
         mode: _mode, hub: _hub, hubError: _hubError, hubBusy: _hubBusy,
@@ -296,7 +297,7 @@ class _HomeShellState extends State<HomeShell> {
         NavigationDestination(icon: Icon(Icons.podcasts_outlined), selectedIcon: Icon(Icons.podcasts), label: '状态'),
         NavigationDestination(icon: Icon(Icons.device_hub_outlined), selectedIcon: Icon(Icons.device_hub), label: '目标'),
         NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: '空间'),
-        NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: '日志'),
+        NavigationDestination(icon: Icon(Icons.mail_outline_outlined), selectedIcon: Icon(Icons.mail_outline), label: '消息'),
         NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: '我的'),
       ];
       if (wide) {

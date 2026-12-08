@@ -85,6 +85,20 @@ class ApiClient {
   Future<ApiResult> clearTargets() => _post2('/admin/api/cleartargets', {});
   Future<ApiResult> clearLogs() => _delete('/admin/api/logs');
 
+  // ===== 消息（收发记录 + 重发 + AI 总结，2026-12-08 v2.5.0） =====
+  Future<ApiResult> messages() => _get('/admin/api/messages');
+  Future<ApiResult> clearMessages() => _delete('/admin/api/messages');
+  Future<ApiResult> sendMessage(String title, String content, [List<String>? targetIds]) =>
+      _post2('/admin/api/send', <String, dynamic>{
+        'title': title,
+        'content': content,
+        if (targetIds != null && targetIds.isNotEmpty) 'targets': targetIds,
+      });
+  Future<ApiResult> resendMessage(String id) =>
+      _post2('/admin/api/messages/resend', {'id': id});
+  Future<ApiResult> aiSummary(String scope, {String? id}) =>
+      _post2('/admin/api/summary', <String, dynamic>{'scope': scope, if (id != null) 'id': id});
+
   Future<ApiResult> _delete(String path) async {
     try {
       final r = await _h.delete(_u(path).replace(queryParameters: {
