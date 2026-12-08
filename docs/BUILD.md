@@ -111,3 +111,9 @@ flutter build hap --release
 - 存储：应用支持目录 `pushhub-logs.jsonl`（JSONL 追加写）；滚动上限 1000 条 / 7 天（超 1500 条自动压缩重写）。
 - 查看：「我的 → 应用日志」：分类筛选（连接/推送/本地中心/模式/应用）、仅警告/错误过滤、复制全文、导出到文档目录、清空。云端模式顶部提示网页控制台推送日志入口（{服务地址}/app「推送记录」）。
 - 连接页保存账号后会后台自检 `/health` 并记录（不阻塞、不改变连接流程），专门用于定位 Failed host lookup 这类设备侧 DNS 问题。
+
+## Android 清单修复 + DoH 兜底（2026-12-08 v2.3.0）
+
+- **根因级修复**：release APK 主清单缺 `android.permission.INTERNET`（flutter create 模板不含，overlay 也没加）——Android 无此权限时 getaddrinfo 直接失败（errno=7 Failed host lookup，任何域名、包括浏览器可开的域名），本地中心 bind 也报 EPERM（errno=1）。apply.sh 现已补 INTERNET 权限。另修正 usesCleartextTraffic 的 sed 锚点（模板 `<application` 后是换行，此前从未生效）。
+- DoH 兜底（默认开启）：系统解析失败（errno=7/8）时自动改用加密 DNS JSON 源（223.5.5.5 → 120.53.53.53 → 1.1.1.1 → 8.8.8.8，全部 IP 直连免解析）查询 A 记录，缓存 10 分钟；随后按 IP 直连，SNI 与证书校验用原域名（`SecureSocket.secure(host:)`，不豁免校验）。解析路径（系统失败/DoH 命中源/返回 IP/直连失败）全量记录应用日志。
+- 连接设置开关：登录页「连接设置」卡片（SharedPreferences `pushhub.doh`，默认开）。

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/accounts.dart';
 import '../core/applog.dart';
 import '../core/api_client.dart';
+import '../core/doh.dart';
 import '../theme/tokens.dart';
 import 'dart:math';
 
@@ -19,6 +20,13 @@ class _LoginPageState extends State<LoginPage> {
   final _label = TextEditingController();
   String? _error;
   bool _busy = false;
+  bool _doh = true;   // 连接设置：DNS 失败自动 DoH 兜底（默认开）
+
+  @override
+  void initState() {
+    super.initState();
+    DoH.enabled().then((v) { if (mounted) setState(() => _doh = v); });
+  }
 
   @override
   void dispose() { _base.dispose(); _key.dispose(); _label.dispose(); super.dispose(); }
@@ -78,6 +86,21 @@ class _LoginPageState extends State<LoginPage> {
           const SizedBox(height: 12),
           TextField(controller: _label,
             decoration: const InputDecoration(labelText: '备注名（可选）')),
+          const SizedBox(height: 8),
+          Card(margin: EdgeInsets.zero, child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: SwitchListTile(
+              value: _doh,
+              onChanged: (v) async {
+                await DoH.setEnabled(v);
+                if (mounted) setState(() => _doh = v);
+                AppLog.info(AppLogCat.conn, '连接设置更新：DoH 兜底 ${v ? '开启' : '关闭'}');
+              },
+              title: const Text('系统 DNS 失败时自动用 DoH 兜底'),
+              subtitle: Text('系统解析失败时改用加密 DNS（阿里/腾讯/Cloudflare/Google）查询并按 IP 直连，TLS 证书仍按域名校验',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: t.muted)),
+              visualDensity: VisualDensity.compact,
+            ))),
           if (_error != null) ...[
             const SizedBox(height: 12),
             Text(_error!, style: TextStyle(color: t.fail)),

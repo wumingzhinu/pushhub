@@ -26,11 +26,16 @@ sed "s/PACKAGE_NAME/$NS/g" packaging/android-overlay/LocalHubService.kt > "$KT/L
 
 # 3) Manifest：前台服务权限 + service 声明 + 本机 http 明文
 M=$APP/android/app/src/main/AndroidManifest.xml
+# 联网权限（flutter create 主清单不含 INTERNET：缺失时 getaddrinfo 报 errno=7、bind 报 EPERM errno=1）
+if ! grep -q 'android.permission.INTERNET' "$M"; then
+  sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" />\n    <application#' "$M"
+fi
 if ! grep -q 'android.permission.FOREGROUND_SERVICE"' "$M"; then
   sed -i 's#<application#<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application#' "$M"
 fi
 if ! grep -q 'usesCleartextTraffic' "$M"; then
-  sed -i '0,/<application /s//<application android:usesCleartextTraffic="true" /' "$M"
+  # 模板里 <application 后直接换行（无空格属性），按无空格锚点插入
+  sed -i '0,/<application/s#<application#<application\n        android:usesCleartextTraffic="true"#' "$M"
 fi
 if ! grep -q 'LocalHubService' "$M"; then
   sed -i 's#</application>#        <service android:name=".LocalHubService" android:exported="false" android:foregroundServiceType="dataSync" />\n    </application>#' "$M"

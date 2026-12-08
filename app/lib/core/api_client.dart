@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'applog.dart';
+import 'doh.dart';
 
 class ApiResult {
   final int status;
@@ -17,7 +18,7 @@ class ApiClient {
   final String base;
   final String key;      // 管理密钥（v1 形态）
   String? token;         // 账号会话（v2 形态）
-  final http.Client _h = http.Client();
+  final http.Client _h = DohFallbackClient();
 
   ApiClient({required this.base, required this.key, this.token});
 
@@ -46,7 +47,8 @@ class ApiClient {
     }
   }
 
-  static http.Client _h0() => http.Client();
+  static final http.Client _shared = DohFallbackClient();
+  static http.Client _h0() => _shared;
 
   /// 连接自检：后台探测 /health 并记录到应用日志（不阻塞、不改变业务流程）。
   static Future<void> probeHealth(String base) async {
