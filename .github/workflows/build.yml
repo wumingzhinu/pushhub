@@ -51,6 +51,26 @@ jobs:
       - name: Apply icon + native overlay
         run: bash packaging/android-overlay/apply.sh
 
+      - name: Setup release signing (fixed keystore via Secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_PASSWORD_STORE: ${{ secrets.KEY_PASSWORD_STORE }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEY_PASSWORD_STORE" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/android/app/release-keystore.p12
+            cat > app/android/key.properties <<EOF
+          storeFile=release-keystore.p12
+          storePassword=$KEY_PASSWORD_STORE
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+            echo "release signing configured (alias=$KEY_ALIAS)"
+          else
+            echo "::warning::签名 Secrets 未配置（KEYSTORE_BASE64/KEY_PASSWORD_STORE/KEY_ALIAS/KEY_PASSWORD），本次回退 debug 签名（每次 run 指纹不同）"
+          fi
+
       - name: Build APK
         working-directory: app
         run: flutter build apk --release

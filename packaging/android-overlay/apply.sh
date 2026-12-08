@@ -40,4 +40,36 @@ fi
 if ! grep -q 'LocalHubService' "$M"; then
   sed -i 's#</application>#        <service android:name=".LocalHubService" android:exported="false" android:foregroundServiceType="dataSync" />\n    </application>#' "$M"
 fi
+# 4) 固定 release 签名：android/key.properties 存在时用其 signingConfig（CI 解码 Secrets 生成），否则回退 debug
+GB=$APP/android/app/build.gradle.kts
+if [ -f "$GB" ] && ! grep -q 'pushhubReleaseSigning' "$GB"; then
+  python3 - "$GB" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+needle = 'signingConfig = signingConfigs.getByName("debug")'
+if s.count(needle) != 1:
+    print('WARN: template release signingConfig line not found, skip signing patch')
+    sys.exit(0)
+replacement = """// pushhubReleaseSigning: key.properties（CI 由 Secrets 解码生成）存在时用固定 release 签名
+        val pushhubReleaseProps = java.util.Properties()
+        val pushhubReleasePropsFile = rootProject.file("key.properties")
+        if (pushhubReleasePropsFile.exists()) {
+            pushhubReleasePropsFile.inputStream().use { pushhubReleaseProps.load(it) }
+        }
+        signingConfig = if (pushhubReleasePropsFile.exists())
+            signingConfigs.create("pushhubRelease") {
+                storeFile = file(pushhubReleaseProps.getProperty("storeFile"))
+                storePassword = pushhubReleaseProps.getProperty("storePassword")
+                keyAlias = pushhubReleaseProps.getProperty("keyAlias")
+                keyPassword = pushhubReleaseProps.getProperty("keyPassword")
+            }
+        else
+            signingConfigs.getByName("debug")"""
+s = s.replace(needle, replacement)
+open(p, 'w', encoding='utf-8').write(s)
+print('build.gradle.kts: fixed-release signing patched')
+PYEOF
+fi
+
 echo "android overlay applied (ns=$NS)"

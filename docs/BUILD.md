@@ -117,3 +117,12 @@ flutter build hap --release
 - **根因级修复**：release APK 主清单缺 `android.permission.INTERNET`（flutter create 模板不含，overlay 也没加）——Android 无此权限时 getaddrinfo 直接失败（errno=7 Failed host lookup，任何域名、包括浏览器可开的域名），本地中心 bind 也报 EPERM（errno=1）。apply.sh 现已补 INTERNET 权限。另修正 usesCleartextTraffic 的 sed 锚点（模板 `<application` 后是换行，此前从未生效）。
 - DoH 兜底（默认开启）：系统解析失败（errno=7/8）时自动改用加密 DNS JSON 源（223.5.5.5 → 120.53.53.53 → 1.1.1.1 → 8.8.8.8，全部 IP 直连免解析）查询 A 记录，缓存 10 分钟；随后按 IP 直连，SNI 与证书校验用原域名（`SecureSocket.secure(host:)`，不豁免校验）。解析路径（系统失败/DoH 命中源/返回 IP/直连失败）全量记录应用日志。
 - 连接设置开关：登录页「连接设置」卡片（SharedPreferences `pushhub.doh`，默认开）。
+
+## 统一 release 签名（2026-12-08 v2.3.1 起，长期生效）
+
+- Android APK 使用固定 release 签名：签名材料经 GitHub Secrets 注入，**不提交进仓库**。
+- Secrets（repo → Settings → Secrets and variables → Actions）：`KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`KEY_PASSWORD_STORE`（storePassword）、`KEY_ALIAS`（pushhub）、`KEY_PASSWORD`（keyPassword，与 storePassword 相同——openssl 生成的 PKCS12 密钥口令与库口令一致）。
+- 流程：Android job 在 overlay 后解码 `KEYSTORE_BASE64` → `app/android/app/release-keystore.p12`，生成 `app/android/key.properties`；apply.sh 给 flutter create 生成的 `build.gradle.kts` 注入 `pushhubReleaseSigning` 感知逻辑：key.properties 存在 → 用 signingConfig pushhubRelease；缺失 → 回退 debug 签名（并打 warning）。
+- **恢复说明（keystore 丢失时无法恢复同一签名，只能换新密钥重新发布——用户需卸载重装）**：keystore 文件 `release-keystore.p12` 与口令由用户保管（本轮已交付）；如需更换：生成新 PKCS12 → base64 → 更新上述 4 个 Secrets。
+- 升级安装：同一签名密钥的 APK 可直接覆盖安装旧版；**签名不一致时 Android 拒绝覆盖，需卸载重装**。2026-12-08 前构建的 APK 均为一次性 debug 签名（每次 run 指纹不同），从 v2.3.1（含签名改造后的首个 run）起为固定签名——旧版覆盖安装会报「签名不一致」，请卸载后重装。
+- iOS 仍为 unsigned（best effort），未纳入签名改造。
