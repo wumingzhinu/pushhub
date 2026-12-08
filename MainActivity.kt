@@ -1,5 +1,9 @@
 package PACKAGE_NAME
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -18,6 +22,19 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pushhub/notify")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "showNotification" -> {
+                        // 弹系统通知（点击打开 App）；权限不足时返回 false 由 Dart 侧跳过
+                        val title = call.argument<String>("title") ?: "推送通知"
+                        val body = call.argument<String>("body") ?: ""
+                        result.success(showPushNotification(title, body))
+                    }
+                    "areNotificationsEnabled" -> {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            result.success(checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED)
+                        } else {
+                            result.success(true)
+                        }
+                    }
                     "requestNotificationPermission" -> {
                         // Android 13+ 运行时申请 POST_NOTIFICATIONS；低版本直接视为已授权
                         if (Build.VERSION.SDK_INT >= 33) {
@@ -56,6 +73,36 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun showPushNotification(title: String, body: String): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "pushhub_push"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(NotificationChannel(channelId, "PushHub 推送", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "PushHub 新消息通知"
+            })
+        }
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        val flags = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        val pi = PendingIntent.getActivity(this, 0, launch ?: Intent(), flags)
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
+        }
+        b.setSmallIcon(applicationInfo.icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+        nm.notify((System.currentTimeMillis() / 1000).toInt(), b.build())
+        return true
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

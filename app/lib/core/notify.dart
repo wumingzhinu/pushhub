@@ -10,45 +10,32 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
 import 'applog.dart';
 
-/// 系统通知封装：初始化、权限申请、弹通知。
+/// 系统通知封装：权限申请、可用性查询、弹通知。
+/// 全部走原生 MethodChannel（MainActivity.kt 实现），不依赖 flutter_local_notifications
+/// 插件（其 AAR 对 compileSdk 要求与本项目 CI Flutter 版本冲突，v2.9.0 实测三版全败后改原生）。
 class NotifyCenter {
-  static final FlutterLocalNotificationsPlugin _p = FlutterLocalNotificationsPlugin();
-  static bool _inited = false;
-  static const _channelId = 'pushhub_push';
+  static const MethodChannel _sys = MethodChannel('pushhub/notify');
 
   static Future<void> init() async {
-    if (_inited) return;
-    const settings = InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'));
-    await _p.initialize(settings, onDidReceiveNotificationResponse: (_) {});
-    _inited = true;
-    AppLog.info(AppLogCat.app, '通知组件初始化完成');
+    // 原生通道无 Dart 侧初始化；保留调用点兼容 home_shell
   }
 
   /// 系统通知是否可用（Android 13+ 未授权 / 用户在系统设置关闭 → false）。
-  /// areNotificationsEnabled 在 Android 平台实现上（fln 18 API）；其余平台由插件按能力处理。
   static Future<bool> get enabled async {
-    await init();
     try {
-      final a = _p
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-      if (a != null) return await a.areNotificationsEnabled() ?? false;
+      return await _sys.invokeMethod<bool>('areNotificationsEnabled') ?? false;
     } catch (e) {
-      AppLog.warn(AppLogCat.app, '通知可用性查询失败', detail: '$e');
+      // 非 Android（桌面/iOS unsigned）不做系统开关校验，由原生端按能力处理
+      return true;
     }
-    return true;
   }
 
   /// 申请 POST_NOTIFICATIONS（Android 13+ 弹系统对话框，已授权则无感）；返回最新可用状态。
-  /// 走原生 MethodChannel（MainActivity），不依赖 flutter_local_notifications 的权限 API（各版本差异大）。
-  static const MethodChannel _sys = MethodChannel('pushhub/notify');
-
   static Future<bool> requestPermission() async {
     await init();
     try {
@@ -70,20 +57,12 @@ class NotifyCenter {
       AppLog.warn(AppLogCat.app, '系统通知不可用，跳过弹通知', detail: title);
       return;
     }
-    const details = NotificationDetails(
-      android: AndroidNotificationDetails(
-        _channelId, 'PushHub 推送',
-        channelDescription: 'PushHub 新消息通知',
-        importance: Importance.high,
-        priority: Priority.high,
-        category: AndroidNotificationCategory.message,
-      ),
-    );
-    await _p.show(
-        DateTime.now().millisecondsSinceEpoch.remainder(100000),
-        title.isEmpty ? '推送通知' : title,
-        body.isEmpty ? '（无内容）' : body,
-        details);
+    try {
+      await _sys.invokeMethod('showNotification',
+          {'title': title.isEmpty ? '推送通知' : title, 'body': body.isEmpty ? '（无内容）' : body});
+    } catch (e) {
+      AppLog.warn(AppLogCat.app, '弹系统通知失败', detail: '$e');
+    }
   }
 }
 
