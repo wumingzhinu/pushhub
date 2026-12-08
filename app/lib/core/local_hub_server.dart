@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'applog.dart';
 import 'local_hub_state.dart';
 
 class DartLocalHubServer {
@@ -89,6 +90,7 @@ class DartLocalHubServer {
       final title = body['title']?.toString() ?? q['title'] ?? '推送通知';
       final content = body['content']?.toString() ?? q['content'] ?? '';
       final link = body['url']?.toString() ?? q['url'];
+      AppLog.info(AppLogCat.push, '收到推送：$title（${_targets.where((t) => t['enabled'] != false).length} 个启用目标）');
       final results = await _fanout(_targets.where((t) => t['enabled'] != false).toList(), title, content, link);
       _log(results);
       return _json(req, 200, {'ok': true, 'results': results});
@@ -175,8 +177,10 @@ class DartLocalHubServer {
       } catch (e) {
         ok = false;
         detail = '$e';
+        AppLog.connError('投递 ${t['type']} 目标 ${t['id']} 失败', e);
       }
       out.add({'targetId': t['id']?.toString() ?? '', 'type': type, 'ok': ok, 'detail': detail});
+      if (!ok && !detail.contains('降级模式')) AppLog.warn(AppLogCat.push, '投递 ${t['type']} 目标 ${t['id']} 失败：$detail');
     }
     return out;
   }

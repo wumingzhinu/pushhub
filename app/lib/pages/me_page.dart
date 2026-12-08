@@ -5,6 +5,7 @@ import '../core/accounts.dart';
 import '../core/local_hub_state.dart';
 import '../ffi/relay_ffi.dart';
 import '../theme/tokens.dart';
+import 'applog_page.dart';
 import 'local_hub_page.dart';
 
 class MePage extends StatelessWidget {
@@ -89,6 +90,11 @@ class MePage extends StatelessWidget {
           ListTile(leading: const Icon(Icons.logout), title: const Text('断开连接'), onTap: onLogout),
         ],
         const Divider(),
+        ListTile(leading: const Icon(Icons.article_outlined), title: const Text('应用日志'),
+          subtitle: const Text('连接 / 推送 / 本地中心 / 模式切换全量记录，可复制导出'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(context, MaterialPageRoute(
+            builder: (_) => AppLogPage(cloudBase: isLocal ? null : account.base)))),
         ListTile(leading: const Icon(Icons.memory), title: const Text('Rust 核心库'),
           subtitle: Text(RelayFfi.available
             ? '已加载（FFI 生效，本地中心为完整 axum + SQLite 服务）'

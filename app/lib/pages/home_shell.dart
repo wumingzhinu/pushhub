@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/accounts.dart';
+import '../core/applog.dart';
 import '../core/local_hub.dart';
 import '../core/local_hub_state.dart';
 import '../theme/tokens.dart';
@@ -46,6 +47,7 @@ class _HomeShellState extends State<HomeShell> {
       return;
     }
     final savedMode = await store.mode();
+    AppLog.info(AppLogCat.mode, '启动恢复：运行模式=$savedMode');
     if (savedMode == 'local') {
       await _enterLocal(silent: true);
     }
@@ -86,9 +88,12 @@ class _HomeShellState extends State<HomeShell> {
       await AccountStore().setMode('local');
       await AccountStore().setOnboarded();
       _onboarded = true;
+      AppLog.info(AppLogCat.hub, '本地中心已启动：${hub.address}（driver=${hub.driver}, port=${hub.port}）');
+      AppLog.info(AppLogCat.mode, '已切换到本地中心模式');
     } catch (e) {
       if (!mounted) return;
       setState(() { _hubError = '本地中心启动失败：$e'; });
+      AppLog.error(AppLogCat.hub, '本地中心启动失败', detail: '$e');
       await AccountStore().setMode('cloud');
     } finally {
       if (mounted) setState(() => _hubBusy = false);
@@ -102,6 +107,8 @@ class _HomeShellState extends State<HomeShell> {
       await AccountStore().setMode('cloud');
       await LocalHub.notifyNativeForeground(false);
       await LocalHub.stop();
+      AppLog.info(AppLogCat.hub, '本地中心已停止');
+      AppLog.info(AppLogCat.mode, '已切换回云中心模式');
     } finally {
       final id = await AccountStore().currentId();
       Account? a;
@@ -126,6 +133,7 @@ class _HomeShellState extends State<HomeShell> {
       builder: (_) => _AccountSheet(current: _account),
     );
     if (picked != null) {
+      AppLog.info(AppLogCat.mode, '切换账号 → ${picked.label.isEmpty ? picked.base : picked.label}（${picked.base}）');
       await AccountStore().setCurrent(picked.id);
       await AccountStore().setMode('cloud');
       setState(() {
@@ -139,6 +147,7 @@ class _HomeShellState extends State<HomeShell> {
 
   /// 首启模式选择：local=true 直接启动本地中心；否则进云端连接页（服务地址 + ADMIN_TOKEN）。
   Future<void> _onWelcomeSelected(bool local) async {
+    AppLog.info(AppLogCat.mode, '首启模式选择：${local ? '本地服务' : '云端服务'}');
     if (local) {
       await _enterLocal();
       return;
@@ -150,6 +159,7 @@ class _HomeShellState extends State<HomeShell> {
       await AccountStore().setCurrent(a.id);
       await AccountStore().setMode('cloud');
       await AccountStore().setOnboarded();
+      AppLog.info(AppLogCat.mode, '首启选择云端，已连接 ${a.base}');
       if (!mounted) return;
       setState(() {
         _onboarded = true;
@@ -190,9 +200,11 @@ class _HomeShellState extends State<HomeShell> {
         _account = Account(id: 'local-hub', label: '本机中心', base: hub.address, key: hub.adminToken, username: 'admin');
         _api = ApiClient(base: hub.address, key: hub.adminToken);
       });
+      AppLog.info(AppLogCat.hub, '本地中心已（重）启动：${hub.address}（driver=${hub.driver}, port=${hub.port}）');
     } catch (e) {
       if (!mounted) return;
       setState(() { _hubError = '本地中心启动失败：$e'; });
+      AppLog.error(AppLogCat.hub, '本地中心（重）启动失败', detail: '$e');
     } finally {
       if (mounted) setState(() => _hubBusy = false);
     }
@@ -205,9 +217,11 @@ class _HomeShellState extends State<HomeShell> {
       await LocalHub.stop();
       if (!mounted) return;
       setState(() { _hub = null; });
+      AppLog.info(AppLogCat.hub, '本地中心已停止');
     } catch (e) {
       if (!mounted) return;
       setState(() { _hubError = '停止失败：$e'; });
+      AppLog.error(AppLogCat.hub, '本地中心停止失败', detail: '$e');
     } finally {
       if (mounted) setState(() => _hubBusy = false);
     }
@@ -239,6 +253,7 @@ class _HomeShellState extends State<HomeShell> {
       return Scaffold(body: LoginPage(onDone: (a) async {
         await AccountStore().setCurrent(a.id);
         await AccountStore().setMode('cloud');
+        AppLog.info(AppLogCat.conn, '已连接 ${a.base}');
         setState(() { _mode = 'cloud'; _account = a; _api = ApiClient(base: a.base, key: a.key); });
       }));
     }

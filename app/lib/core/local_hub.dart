@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../ffi/relay_ffi.dart';
+import 'applog.dart';
 import 'local_hub_server.dart';
 import 'local_hub_state.dart';
 
@@ -53,6 +54,7 @@ class LocalHub {
   static Future<LocalHubState> ensureStarted({int port = 8787, bool forceRestart = false}) async {
     if (_running != null && !forceRestart) return _running!;
     if (forceRestart) await stop();
+    AppLog.info(AppLogCat.hub, '正在启动本地中心（FFI=${RelayFfi.available && RelayFfi.hubAvailable ? '可用' : '不可用'}，端口 $port${forceRestart ? '，强制重启' : ''}）');
     final info = await loadInfo();
     final password = info?.adminPassword ?? _randToken();
     final token = info?.adminToken ?? _randToken();
@@ -79,14 +81,17 @@ class LocalHub {
         );
         _running = st;
         await _saveInfo(st);
+        AppLog.info(AppLogCat.hub, 'FFI 内嵌服务启动成功：${st.address}（rust-ffi）');
         return st;
       }
+      AppLog.warn(AppLogCat.hub, 'FFI 启动失败，降级纯 Dart 服务', detail: '${r['error'] ?? r}');
     }
     // FFI 不可用或启动失败：纯 Dart 降级（内存态，重启即空）
     final st = await DartLocalHubServer.start(
       port: port, dbDir: dbDirPath, adminToken: token, adminPassword: password);
     _running = st;
     await _saveInfo(st);
+    AppLog.warn(AppLogCat.hub, '纯 Dart 降级服务启动成功：${st.address}（内存态，重启即空）');
     return st;
   }
 
@@ -97,8 +102,12 @@ class LocalHub {
     try {
       final r = await httpPostJson('${hub.address}/admin/api/targets?key=${Uri.encodeComponent(hub.adminToken)}',
           {'targets': targets});
-      return r['ok'] == true;
-    } catch (_) {
+      final ok = r['ok'] == true;
+      AppLog.info(AppLogCat.hub, '本地中心 targets 保存：${ok ? '成功' : '失败'}（${targets.length} 条）',
+          detail: ok ? null : '${r['error']}');
+      return ok;
+    } catch (e) {
+      AppLog.warn(AppLogCat.hub, '本地中心 targets 保存异常', detail: '$e');
       return false;
     }
   }
@@ -127,6 +136,7 @@ class LocalHub {
   static Future<void> stop() async {
     final st = _running;
     _running = null;
+    if (st != null) AppLog.info(AppLogCat.hub, '正在停止本地中心（${st.address}）');
     if (st != null && st.driver == 'dart-fallback') {
       await DartLocalHubServer.stop();
       return;
@@ -142,7 +152,9 @@ class LocalHub {
     final dbDirPath = st?.dbDir ?? await dbDir();
     RelayFfi.tryLoad();
     if (!RelayFfi.hubAvailable) return false;
-    return RelayFfi.hubReset(jsonEncode({'db_dir': dbDirPath}))['ok'] == true;
+    final ok = RelayFfi.hubReset(jsonEncode({'db_dir': dbDirPath}))['ok'] == true;
+    AppLog.info(AppLogCat.hub, '本地中心数据重置：${ok ? '成功' : '失败'}');
+    return ok;
   }
 
   /// Android 前台服务（保持本机服务常驻）。通道由 CI 构建注入；桌面端为空操作。

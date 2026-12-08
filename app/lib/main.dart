@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
+import 'core/applog.dart';
 import 'theme/tokens.dart';
 import 'pages/home_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // ignore: discarded_futures
+  AppLog.init().then((_) {
+    AppLog.info(AppLogCat.app, '应用启动（PushHub）');
+  });
   runApp(const PushHubApp());
 }
 

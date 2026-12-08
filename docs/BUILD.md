@@ -104,3 +104,10 @@ flutter build hap --release
 
 - 本仓库交付 `app/` 源码（lib/ + pubspec.yaml + 设计 token）。平台脚手架（android/、ios/、windows/、linux/）体积大且由 `flutter create` 生成，**首次构建时执行 `flutter create --platforms=android,windows,linux .` 即可再生**，不随仓库分发。
 - 沙箱验证：`flutter pub get` + `flutter analyze`（结果见最终报告）。
+
+## 应用日志（AppLog，2026-12-08 v2.2.0）
+
+- App 全量本地日志：连接尝试与结果（含 DNS 解析失败/TLS/超时，带 errno）、推送收发与渠道投递、本地中心启停与 FFI 降级、模式切换与账号切换。
+- 存储：应用支持目录 `pushhub-logs.jsonl`（JSONL 追加写）；滚动上限 1000 条 / 7 天（超 1500 条自动压缩重写）。
+- 查看：「我的 → 应用日志」：分类筛选（连接/推送/本地中心/模式/应用）、仅警告/错误过滤、复制全文、导出到文档目录、清空。云端模式顶部提示网页控制台推送日志入口（{服务地址}/app「推送记录」）。
+- 连接页保存账号后会后台自检 `/health` 并记录（不阻塞、不改变连接流程），专门用于定位 Failed host lookup 这类设备侧 DNS 问题。

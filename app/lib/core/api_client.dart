@@ -1,7 +1,9 @@
 /// 中心服务 API 客户端（契约见 docs/ARCHITECTURE.md §4）。
 /// 单密钥形态走 /admin/api/*（key 鉴权）；账号形态走 /auth/* + /api/*（Bearer）。
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'applog.dart';
 
 class ApiResult {
   final int status;
@@ -29,18 +31,36 @@ class ApiClient {
   }
 
   static Future<ApiResult> _post(String base, String path, Map<String, dynamic> body) async {
+    AppLog.info(AppLogCat.conn, '请求 $base$path（${body['username'] ?? ''}）');
     try {
       final clean = base.replaceAll(RegExp(r'/+$'), '');
       final r = await _h0().post(Uri.parse('$clean$path'),
           headers: {'Content-Type': 'application/json'}, body: jsonEncode(body))
           .timeout(const Duration(seconds: 15));
+      AppLog.info(AppLogCat.conn, '响应 $path HTTP ${r.statusCode}',
+          detail: r.statusCode != 200 ? r.body : null);
       return ApiResult(r.statusCode, _json(r.body));
     } catch (e) {
+      AppLog.connError('请求 $base$path 失败', e);
       return ApiResult(0, {'ok': false, 'error': '连接失败: $e'});
     }
   }
 
   static http.Client _h0() => http.Client();
+
+  /// 连接自检：后台探测 /health 并记录到应用日志（不阻塞、不改变业务流程）。
+  static Future<void> probeHealth(String base) async {
+    final clean = base.replaceAll(RegExp(r'/+$'), '');
+    final sw = DateTime.now();
+    try {
+      final r = await _h0().get(Uri.parse('$clean/health')).timeout(const Duration(seconds: 10));
+      final ms = DateTime.now().difference(sw).inMilliseconds;
+      AppLog.info(AppLogCat.conn, '连接自检 $clean/health → HTTP ${r.statusCode}（${ms}ms）',
+          detail: r.statusCode == 200 ? null : r.body);
+    } catch (e) {
+      AppLog.connError('连接自检 $clean/health 失败', e);
+    }
+  }
 
   Uri _u(String path) => Uri.parse('${base.replaceAll(RegExp(r'/+$'), '')}$path');
 
@@ -62,8 +82,10 @@ class ApiClient {
       final r = await _h.delete(_u(path).replace(queryParameters: {
         ..._u(path).queryParameters, 'key': key,
       }), headers: _headers()).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) AppLog.warn(AppLogCat.conn, 'DELETE $path HTTP ${r.statusCode}', detail: r.body);
       return ApiResult(r.statusCode, _json(r.body));
     } catch (e) {
+      AppLog.connError('DELETE $path 失败', e);
       return ApiResult(0, {'ok': false, 'error': '连接失败: $e'});
     }
   }
@@ -73,8 +95,10 @@ class ApiClient {
       final r = await _h.get(_u(path).replace(queryParameters: {
         ..._u(path).queryParameters, 'key': key,
       }), headers: _headers()).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) AppLog.warn(AppLogCat.conn, 'GET $path HTTP ${r.statusCode}', detail: r.body);
       return ApiResult(r.statusCode, _json(r.body));
     } catch (e) {
+      AppLog.connError('GET $path 失败', e);
       return ApiResult(0, {'ok': false, 'error': '连接失败: $e'});
     }
   }
@@ -85,8 +109,11 @@ class ApiClient {
         ..._u(path).queryParameters, 'key': key,
       }), headers: {..._headers(), 'Content-Type': 'application/json'},
           body: jsonEncode(body)).timeout(const Duration(seconds: 30));
+      AppLog.info(AppLogCat.conn, 'POST $path HTTP ${r.statusCode}',
+          detail: r.statusCode != 200 ? r.body : null);
       return ApiResult(r.statusCode, _json(r.body));
     } catch (e) {
+      AppLog.connError('POST $path 失败', e);
       return ApiResult(0, {'ok': false, 'error': '连接失败: $e'});
     }
   }

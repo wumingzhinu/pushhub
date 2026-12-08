@@ -1,6 +1,8 @@
 /// 连接/登录：服务地址 + 管理密钥直连（v1 形态）；账号登录后续在「我的」页扩展。
 import 'package:flutter/material.dart';
 import '../core/accounts.dart';
+import '../core/applog.dart';
+import '../core/api_client.dart';
 import '../theme/tokens.dart';
 import 'dart:math';
 
@@ -26,15 +28,20 @@ class _LoginPageState extends State<LoginPage> {
     final base = _base.text.trim().replaceAll(RegExp(r'/+$'), '');
     final key = _key.text.trim();
     if (!base.startsWith('http') || key.isEmpty) {
+      AppLog.warn(AppLogCat.conn, '连接表单校验未通过（地址或密钥为空）');
       setState(() { _busy = false; _error = '请填写服务地址（https://...）与访问密钥'; });
       return;
     }
+    AppLog.info(AppLogCat.conn, '发起连接：$base（${base.contains('wuyua') ? '备用域名' : '主域名'}）');
+    // 后台自检 /health（只记日志，不阻塞连接流程；帮助定位 DNS 解析等底层问题）
+    ApiClient.probeHealth(base);
     final a = Account(
       id: 'acct-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(9999)}',
       label: _label.text.trim().isEmpty ? base : _label.text.trim(),
       base: base, key: key,
     );
     await AccountStore().upsert(a);
+    AppLog.info(AppLogCat.conn, '连接已保存：${a.label.isEmpty ? a.base : a.label}（${a.base}）');
     if (!mounted) return;
     setState(() => _busy = false);
     widget.onDone?.call(a);
