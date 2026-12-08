@@ -50,7 +50,7 @@ class NotifyCenter {
     try {
       final a = _p
           .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-      if (a != null) await a.requestNotificationsPermission();
+      if (a != null) await a.requestPermission();
     } catch (e) {
       AppLog.warn(AppLogCat.app, '通知权限申请失败', detail: '$e');
     }
