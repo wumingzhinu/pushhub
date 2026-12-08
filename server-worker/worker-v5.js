@@ -5,14 +5,14 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Admin-Key',
 };
 
-const json = (data, status = 200) =>
+const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data, null, 2), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS, ...extra },
   });
 
 const text = (s, status = 200, extra = {}) =>
-  new Response(s, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...CORS, ...extra } });
+  new Response(s, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...CORS, ...extra } });
 
 function b64(bytes) {
   let s = '';
@@ -799,9 +799,40 @@ async function ensureAdmin(env) {
 }
 
 // ---- 会话 ----
+// ---- v6：自包含签名会话（免查新写的 KV 会话键，抗跨节点最终一致延迟）----
+let SRV_SECRET = null;
+async function serverSecret(env) {
+  if (SRV_SECRET) return SRV_SECRET;
+  const s = await kvGet(env, 'srvsecret');
+  if (s && s.k) { SRV_SECRET = s.k; return SRV_SECRET; }
+  const k = randHex(32);
+  await kvPut(env, 'srvsecret', { k });
+  SRV_SECRET = k;
+  return k;
+}
+async function hmacHex(keyHex, msg) {
+  const km = await crypto.subtle.importKey('raw', hexToBytes(keyHex), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', km, new TextEncoder().encode(msg));
+  return bytesToHex(new Uint8Array(sig));
+}
+function parseSessionToken(t) {
+  const p = String(t || '').split('.');
+  return (p.length === 3 && /^u[0-9a-f]{16}$/.test(p[0]) && /^\d{13,16}$/.test(p[1]) && /^[0-9a-f]{64}$/.test(p[2])) ? p : null;
+}
 async function authSession(env, request) {
-  const h = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  let h = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  if (!h) {
+    const m = (request.headers.get('Cookie') || '').match(/(?:^|;\s*)phs=([A-Za-z0-9._-]+)/);
+    if (m) h = m[1];
+  }
   if (!h) return null;
+  const sp = parseSessionToken(h);
+  if (sp) {
+    if (Number(sp[1]) < Date.now()) return null;
+    const want = await hmacHex(await serverSecret(env), 'phs1.' + sp[0] + '.' + sp[1]);
+    if (want !== sp[2]) return null;
+    return userById(env, sp[0]);
+  }
   const s = await kvGet(env, 'sess:' + await sha256Hex(h));
   if (!s || s.exp < Date.now()) return null;
   return userById(env, s.uid);
@@ -890,14 +921,17 @@ async function handleAuth(env, request, url) {
       return json({ error: 'bad credentials' }, 401);
     }
     if (u.status !== 'active') return json({ error: 'account disabled' }, 403);
-    const token = randHex(32);
-    await kvPut(env, 'sess:' + await sha256Hex(token), { uid: u.id, exp: Date.now() + 30 * 86400000 });
-    return json({ ok: true, token, user: { id: u.id, username: u.username, role: u.role } });
+    const exp = Date.now() + 30 * 86400000;
+    const secret = await serverSecret(env);
+    const token = u.id + '.' + exp + '.' + await hmacHex(secret, 'phs1.' + u.id + '.' + exp);
+    await kvPut(env, 'sess:' + await sha256Hex(token), { uid: u.id, exp }); // 兼容旧会话面
+    return json({ ok: true, token, user: { id: u.id, username: u.username, role: u.role, pushKey: u.pushKey } }, 200,
+      { 'Set-Cookie': 'phs=' + token + '; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=2592000' });
   }
   if (p === '/auth/logout' && request.method === 'POST') {
     const h = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
     if (h) await kvDel(env, 'sess:' + await sha256Hex(h));
-    return json({ ok: true });
+    return json({ ok: true }, 200, { 'Set-Cookie': 'phs=; HttpOnly; Secure; Path=/; Max-Age=0' });
   }
   if (p === '/auth/me' && request.method === 'GET') {
     const u = await requireUser(env, request);
@@ -1180,6 +1214,7 @@ const APP_HTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
 <title>PushHub 控制台</title>
+<link rel="icon" href="data:,">
 <style>
 :root{
   --bg:#0C111B; --surface:#131A27; --surface2:#182131; --line:#232D3F;
@@ -1279,7 +1314,7 @@ details .inner{margin-top:12px}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
-<body>
+<body><noscript><div style="margin:24px;padding:12px;border:1px solid #d33;border-radius:8px;color:#d33">此控制台需要启用 JavaScript 才能登录。请检查浏览器设置（或隐私/安全类扩展），启用后刷新重试。</div></noscript>
 
 <!-- 登录视图 -->
 <div id="loginView">
@@ -1425,6 +1460,8 @@ details .inner{margin-top:12px}
         <div><label for="f_enabled">状态</label><select id="f_enabled"><option value="1">启用</option><option value="0">停用</option></select></div>
       </div>
       <div id="f_fields" style="margin-top:14px"></div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px"><input type="checkbox" id="f_adv" onchange="fadvToggle()"> 高级模式（手写 JSON 配置）</label>
+      <textarea id="f_json" rows="8" style="display:none;margin-top:8px;width:100%;font-family:monospace;font-size:12px" placeholder='JSON 对象，例如 {"token":"..."} 或 {"url":"...","method":"POST"}'></textarea>
       <div class="ferr" id="f_err" role="alert"></div>
     </div>
     <div class="dlg-f">
@@ -1437,7 +1474,11 @@ details .inner{margin-top:12px}
 <div id="toast" aria-live="polite"></div>
 
 <script>
-var TOKEN=localStorage.getItem('pushhub_token')||'', STATE=null, EDIT=null, ME=null;
+var _LS={},LSOK=(function(){try{localStorage.setItem('__phst','1');localStorage.removeItem('__phst');return true}catch(e){return false}})();
+function lsGet(k){try{return LSOK?localStorage.getItem(k):(_LS[k]||null)}catch(e){return null}}
+function lsSet(k,v){try{if(LSOK)localStorage.setItem(k,v);else _LS[k]=v}catch(e){_LS[k]=v}}
+function lsDel(k){try{if(LSOK)localStorage.removeItem(k);else if(_LS[k])delete _LS[k]}catch(e){}}
+var TOKEN=lsGet('pushhub_token')||'', STATE=null, EDIT=null, ME=null;
 function h(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function $(id){return document.getElementById(id)}
 function toast(s){var t=$('toast'),d=document.createElement('div');d.textContent=s;t.appendChild(d);setTimeout(function(){d.remove()},3500)}
@@ -1446,8 +1487,9 @@ function hideBanner(){$('banner').classList.remove('show')}
 async function api(q,opt){
   opt=opt||{};
   opt.headers=Object.assign({'Content-Type':'application/json',Authorization:'Bearer '+TOKEN},opt.headers||{});
+  opt.credentials='same-origin';
   var r=await fetch(q,opt);
-  if(r.status===401){ doLogout(false); throw new Error('登录已失效，请重新登录'); }
+  if(r.status===401){ var e=new Error('会话验证未通过（可能是网络节点切换导致的短暂延迟）'); e.authFail=true; throw e; }
   return r;
 }
 function showLogin(){$('loginView').style.display='';$('appHeader').style.display='none';$('appMain').style.display='none';}
@@ -1459,16 +1501,16 @@ $('loginForm').addEventListener('submit',async function(e){
   var m=$('loginMsg'); m.textContent='登录中…'; m.className='msg';
   var btn=$('loginBtn'); btn.disabled=true;
   try{
-    var r=await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('lu').value.trim(),password:$('lp').value})});
+    var r=await fetch('/auth/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('lu').value.trim(),password:$('lp').value})});
     var j=await r.json().catch(function(){return{}});
-    if(r.ok&&j.ok){ TOKEN=j.token; localStorage.setItem('pushhub_token',TOKEN); await boot(); }
+    if(r.ok&&j.ok){ TOKEN=j.token; lsSet('pushhub_token',TOKEN); ME=j.user||ME; await boot(); }
     else { m.textContent=(j&&j.error)?('登录失败：'+j.error):('登录失败：HTTP '+r.status); m.className='msg err'; }
   }catch(ex){ m.textContent='网络错误：'+ex.message; m.className='msg err'; }
   btn.disabled=false;
 });
 async function doLogout(callApi){
-  if(callApi!==false){ try{ await fetch('/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+TOKEN}}); }catch(e){} }
-  TOKEN=''; localStorage.removeItem('pushhub_token'); ME=null; STATE=null; showLogin();
+  if(callApi!==false){ try{ await fetch('/auth/logout',{method:'POST',credentials:'same-origin',headers:{Authorization:'Bearer '+TOKEN}}); }catch(e){} }
+  TOKEN=''; lsDel('pushhub_token'); ME=null; STATE=null; showLogin();
 }
 
 /* ---------- Web Push ---------- */
@@ -1521,14 +1563,28 @@ async function wpUnsubscribe(){
 }
 
 /* ---------- 启动 ---------- */
+function sleep(ms){return new Promise(function(res){setTimeout(res,ms)})}
 async function boot(){
   try{
-    var r=await api('/auth/me'); var j=await r.json();
-    if(!j.ok) throw new Error('会话无效');
+    var j=null;
+    for(var i=0;i<3;i++){
+      try{
+        var r=await api('/auth/me'); j=await r.json();
+        if(j.ok) break;
+      }catch(ex){ if(i<2) await sleep(i===0?1500:3000); else throw ex; }
+    }
+    if(!j||!j.ok) throw new Error('会话无效');
     ME=j.user;
     var s=await api('/api/state'); STATE=await s.json();
     showApp(); renderAll(); loadUsers();
-  }catch(e){ showLogin(); var m=$('loginMsg'); if(TOKEN){ m.textContent='连接失败：'+e.message; m.className='msg err'; } }
+  }catch(e){
+    showLogin();
+    var m=$('loginMsg');
+    if(TOKEN){
+      m.textContent='连接失败：'+e.message+'。会话已保留，稍等几秒重试即可；如反复失败，点右上角进入后「退出」清除重登。';
+      m.className='msg err';
+    }
+  }
 }
 function renderAll(){
   $('whoami').textContent=ME.username+(ME.role==='admin'?' · 管理员':'');
@@ -1542,7 +1598,7 @@ function renderAll(){
 
 /* ---------- 兼容密钥（ADMIN_TOKEN，仅管理员） ---------- */
 var CK='';
-function ckMask(v){ return v ? v.slice(0,4)+'\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022'+v.slice(-4) : ''; }
+function ckMask(v){ return v ? v.slice(0,4)+'••••••••'+v.slice(-4) : ''; }
 async function ckLoad(){
   if(!ME||ME.role!=='admin'){ $('ckSec').style.display='none'; return; }
   try{
@@ -1560,7 +1616,7 @@ function ckCopy(){
   else fallbackCopy(CK);
 }
 async function ckRotate(){
-  if(!confirm('重新生成兼容密钥（ADMIN_TOKEN）？\n\n· 旧密钥立即失效，/admin 兼容控制台与所有旧客户端需换新密钥\n· Worker 环境变量会同步更新\n· 请先复制保存当前密钥以防万一')) return;
+  if(!confirm('重新生成兼容密钥（ADMIN_TOKEN）？\\n\\n· 旧密钥立即失效，/admin 兼容控制台与所有旧客户端需换新密钥\\n· Worker 环境变量会同步更新\\n· 请先复制保存当前密钥以防万一')) return;
   if(!confirm('最终确认：确实要现在重新生成吗？')) return;
   try{
     var r=await api('/api/compatkey/rotate',{method:'POST'}); var j=await r.json();
@@ -1664,9 +1720,15 @@ function renderFields(prefill){
   +(def.image?'<div class="fhint">该平台支持图片（'+({native:'直接上传',url:'转图片链接后附带'}[def.image]||'')+'）</div>'
              :'<div class="fhint">该平台只接收文字，推送里的图片会被忽略。</div>');
 }
+function fadvToggle(){
+  var on=$('f_adv').checked;
+  $('f_json').style.display=on?'':'none';
+  $('f_fields').style.display=on?'none':'';
+}
 function openAdd(){
   EDIT=null; $('dlgTitle').textContent='添加目标';
   $('f_name').value=''; $('f_enabled').value='1'; $('f_err').textContent='';
+  $('f_adv').checked=false; fadvToggle(); $('f_json').value='';
   renderFields(null); dlg.showModal(); $('f_name').focus();
 }
 function openEdit(id){
@@ -1674,22 +1736,37 @@ function openEdit(id){
   EDIT=t; $('dlgTitle').textContent='编辑目标';
   $('f_name').value=t.name||''; $('f_type').value=t.type;
   $('f_enabled').value=t.enabled===false?'0':'1'; $('f_err').textContent='';
-  renderFields(t.config||{}); dlg.showModal();
+  var known=!!STATE.types[t.type];
+  $('f_adv').checked=!known; fadvToggle();
+  if(known) renderFields(t.config||{});
+  $('f_json').value=JSON.stringify(t.config||{});
+  dlg.showModal();
 }
 function collect(){
   var type=$('f_type').value, cfg={};
-  STATE.types[type].fields.forEach(function(f){
-    var el=$('c_'+f.key); if(el) cfg[f.key]=el.value.trim();
+  if($('f_adv').checked){
+    var p=JSON.parse($('f_json').value.trim()||'{}');
+    if(!p||typeof p!=='object'||Array.isArray(p)) throw new Error('配置必须是 JSON 对象');
+    return {name:$('f_name').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:p};
+  }
+  var def=STATE.types[type]; if(!def) throw new Error('未知渠道类型，请改用高级模式');
+  def.fields.forEach(function(f){
+    var el=$('c_'+f.key); if(el && el.value.trim()!=='') cfg[f.key]=el.value.trim();
   });
   return {name:$('f_name').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:cfg};
 }
 $('dlgForm').addEventListener('submit',function(e){
   e.preventDefault();
-  var missing=[];
-  STATE.types[$('f_type').value].fields.forEach(function(f){
-    if(f.required){var el=$('c_'+f.key); if(!el||!el.value.trim()) missing.push(f.label)}
-  });
-  if(missing.length){$('f_err').textContent='请填写必填项：'+missing.join('、');return}
+  if($('f_adv').checked){
+    try{ collect(); }
+    catch(ex){ $('f_err').textContent='高级模式：'+(ex&&ex.message?ex.message:'JSON 解析失败，请检查格式'); return; }
+  } else {
+    var missing=[];
+    STATE.types[$('f_type').value].fields.forEach(function(f){
+      if(f.required){var el=$('c_'+f.key); if(!el||!el.value.trim()) missing.push(f.label)}
+    });
+    if(missing.length){$('f_err').textContent='请填写必填项：'+missing.join('、');return}
+  }
   $('f_err').textContent='';
   saveTarget();
 });
@@ -2327,6 +2404,8 @@ dialog::backdrop{background:rgba(4,8,14,.6)}
         <div><label for="f_enabled">状态</label><select id="f_enabled"><option value="1">启用</option><option value="0">停用</option></select></div>
       </div>
       <div id="f_fields" style="margin-top:14px"></div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px"><input type="checkbox" id="f_adv" onchange="fadvToggle()"> 高级模式（手写 JSON 配置）</label>
+      <textarea id="f_json" rows="8" style="display:none;margin-top:8px;width:100%;font-family:monospace;font-size:12px" placeholder='JSON 对象，例如 {"token":"..."} 或 {"url":"...","method":"POST"}'></textarea>
       <div class="ferr" id="f_err" role="alert"></div>
     </div>
     <div class="dlg-f">
@@ -2454,9 +2533,15 @@ function renderFields(prefill){
              :'<div class="fhint">该平台只接收文字，推送里的图片会被忽略。</div>');
 }
 
+function fadvToggle(){
+  var on=$('f_adv').checked;
+  $('f_json').style.display=on?'':'none';
+  $('f_fields').style.display=on?'none':'';
+}
 function openAdd(){
   EDIT=null; $('dlgTitle').textContent='添加目标';
   $('f_name').value=''; $('f_enabled').value='1'; $('f_err').textContent='';
+  $('f_adv').checked=false; fadvToggle(); $('f_json').value='';
   renderFields(null); dlg.showModal(); $('f_name').focus();
 }
 function openEdit(id){
@@ -2464,23 +2549,38 @@ function openEdit(id){
   EDIT=t; $('dlgTitle').textContent='编辑目标';
   $('f_name').value=t.name||''; $('f_type').value=t.type;
   $('f_enabled').value=t.enabled===false?'0':'1'; $('f_err').textContent='';
-  renderFields(t.config||{}); dlg.showModal();
+  var known=!!STATE.types[t.type];
+  $('f_adv').checked=!known; fadvToggle();
+  if(known) renderFields(t.config||{});
+  $('f_json').value=JSON.stringify(t.config||{});
+  dlg.showModal();
 }
 function collect(){
   var type=$('f_type').value, cfg={};
-  STATE.types[type].fields.forEach(function(f){
-    var el=$('c_'+f.key); if(el) cfg[f.key]=el.value.trim();
+  if($('f_adv').checked){
+    var p=JSON.parse($('f_json').value.trim()||'{}');
+    if(!p||typeof p!=='object'||Array.isArray(p)) throw new Error('配置必须是 JSON 对象');
+    return {name:$('f_name').value.trim(),type:type,enabled:$('f_enabled').value==='1',config:p};
+  }
+  var def=STATE.types[type]; if(!def) throw new Error('未知渠道类型，请改用高级模式');
+  def.fields.forEach(function(f){
+    var el=$('c_'+f.key); if(el && el.value.trim()!=='') cfg[f.key]=el.value.trim();
   });
   return {name:$('f_name').value.trim(),type:type,
           enabled:$('f_enabled').value==='1',config:cfg};
 }
 $('dlgForm').addEventListener('submit',function(e){
   e.preventDefault();
-  var missing=[];
-  STATE.types[$('f_type').value].fields.forEach(function(f){
-    if(f.required){var el=$('c_'+f.key); if(!el||!el.value.trim()) missing.push(f.label)}
-  });
-  if(missing.length){$('f_err').textContent='请填写必填项：'+missing.join('、');return}
+  if($('f_adv').checked){
+    try{ collect(); }
+    catch(ex){ $('f_err').textContent='高级模式：'+(ex&&ex.message?ex.message:'JSON 解析失败，请检查格式'); return; }
+  } else {
+    var missing=[];
+    STATE.types[$('f_type').value].fields.forEach(function(f){
+      if(f.required){var el=$('c_'+f.key); if(!el||!el.value.trim()) missing.push(f.label)}
+    });
+    if(missing.length){$('f_err').textContent='请填写必填项：'+missing.join('、');return}
+  }
   $('f_err').textContent='';
   saveTarget();
 });
